@@ -1,0 +1,14 @@
+config SND_SOC_TAS2557
+	tristate "Texas Instruments TAS2557 SmartAmp (PNX port)"
+	depends on I2C
+	select REGMAP_I2C
+	select TAS2557_REGMAP
+	select TAS2557_CODEC
+	help
+	  Forward-ported TI TAS2557 speaker amplifier driver for Nokia 8.1 (PNX_sprout).
+
+config TAS2557_REGMAP
+	bool
+
+config TAS2557_CODEC
+	bool

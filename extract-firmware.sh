@@ -26,7 +26,7 @@ echo "[1/3] Pulling split firmware images from $SERIAL (read-only)..."
 
 mkdir -p "$TMP_RAW/vfw"
 "$ADB_BIN" -s "$SERIAL" exec-out \
-  "su -c 'tar -C /vendor/firmware -cf - a615_zap.* a630_gmu.bin a630_sqe.fw ipa_fws.* 2>/dev/null'" \
+  "su -c 'tar -C /vendor/firmware -cf - a615_zap.* a630_gmu.bin a630_sqe.fw ipa_fws.* PNX_TAS2557.bin TAS2557MSSMono.bin 2>/dev/null'" \
   | tar -C "$TMP_RAW/vfw" -xf -
 
 echo "[2/3] Squashing .mdt + .bXX ELF segments into standalone .mbn files..."
@@ -116,6 +116,9 @@ for f in mba.mbn wlanmdsp.mbn; do
 done
 for f in a630_gmu.bin a630_sqe.fw; do
   [ -f "$TMP_RAW/vfw/$f" ] && cp "$TMP_RAW/vfw/$f" "$OUT_DIR/qcom/$f" && echo "  OK   qcom/$f"
+done
+for f in PNX_TAS2557.bin TAS2557MSSMono.bin; do
+  [ -f "$TMP_RAW/vfw/$f" ] && cp "$TMP_RAW/vfw/$f" "$OUT_DIR/$f" && echo "  OK   $f"
 done
 if [ -f "$TMP_RAW/bdwlan.bin" ]; then
   cp "$TMP_RAW/bdwlan.bin" "$OUT_DIR/ath10k/WCN3990/hw1.0/board.bin"

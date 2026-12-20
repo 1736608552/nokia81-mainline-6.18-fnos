@@ -27,11 +27,13 @@ jobs:
         run: |
           git clone --depth=1 -b on-stable https://github.com/ellyq/sdm710-mainline.git linux
 
-      - name: Inject Nokia 8.1 DTS, HX83112 panel driver & fnOS config fragment
+      - name: Inject Nokia 8.1 DTS, HX83112 panel, TAS2557 amp driver & fnOS config fragment
         run: |
           cp sdm710-nokia-pnx.dts linux/arch/arm64/boot/dts/qcom/sdm710-nokia-pnx.dts
           cp pnx-fnos.config linux/arch/arm64/configs/pnx-fnos.config
           cp panel-nokia-pnx-hx83112.c linux/drivers/gpu/drm/panel/panel-nokia-pnx-hx83112.c
+          rm -rf linux/sound/soc/codecs/tas2557
+          cp -r tas2557 linux/sound/soc/codecs/tas2557
 
           grep -q "sdm710-nokia-pnx.dtb" linux/arch/arm64/boot/dts/qcom/Makefile || \
             echo 'dtb-$(CONFIG_ARCH_QCOM)	+= sdm710-nokia-pnx.dtb' >> linux/arch/arm64/boot/dts/qcom/Makefile
@@ -57,7 +59,7 @@ jobs:
                   raise SystemExit("Kconfig anchor not found!")
               ktxt = ktxt.replace(anchor, entry + anchor, 1)
               open(kpath, "w").write(ktxt)
-              print("Patched Kconfig")
+              print("Patched panel Kconfig")
 
           # Register panel-nokia-pnx-hx83112.o in Makefile (idempotent)
           mpath = "linux/drivers/gpu/drm/panel/Makefile"
@@ -69,7 +71,30 @@ jobs:
                   raise SystemExit("Makefile anchor not found!")
               mtxt = mtxt.replace(manchor, manchor + mline, 1)
               open(mpath, "w").write(mtxt)
-              print("Patched Makefile")
+              print("Patched panel Makefile")
+
+          # Register forward-ported TAS2557 amp driver in sound/soc/codecs/{Kconfig,Makefile} (idempotent)
+          ckpath = "linux/sound/soc/codecs/Kconfig"
+          cktxt = open(ckpath).read()
+          ck_line = 'source "sound/soc/codecs/tas2557/Kconfig"\n\n'
+          ck_anchor = "config SND_SOC_TAS2562\n"
+          if "tas2557/Kconfig" not in cktxt:
+              if ck_anchor not in cktxt:
+                  raise SystemExit("codecs Kconfig anchor not found!")
+              cktxt = cktxt.replace(ck_anchor, ck_line + ck_anchor, 1)
+              open(ckpath, "w").write(cktxt)
+              print("Patched codecs Kconfig")
+
+          cmpath = "linux/sound/soc/codecs/Makefile"
+          cmtxt = open(cmpath).read()
+          cm_line = "obj-$(CONFIG_SND_SOC_TAS2557)\t+= tas2557/\n"
+          cm_anchor = "obj-$(CONFIG_SND_SOC_TAS2562)\t+= snd-soc-tas2562.o\n"
+          if "CONFIG_SND_SOC_TAS2557" not in cmtxt:
+              if cm_anchor not in cmtxt:
+                  raise SystemExit("codecs Makefile anchor not found!")
+              cmtxt = cmtxt.replace(cm_anchor, cm_anchor + cm_line, 1)
+              open(cmpath, "w").write(cmtxt)
+              print("Patched codecs Makefile")
           PY
 
       - name: Configure kernel
@@ -77,7 +102,7 @@ jobs:
         run: |
           make O=out ARCH=arm64 LLVM=1 defconfig sdm670.config pnx-fnos.config
           echo "=== Verify key options ==="
-          grep -E "^CONFIG_(CFI|SHADOW_CALL_STACK|SYSFB_SIMPLEFB|DRM_FBDEV_EMULATION|DRM_PANEL_NOKIA_PNX_HX83112|TOUCHSCREEN_HIMAX_HX83112B|BACKLIGHT_QCOM_WLED|SND_SOC_SDM660_INT|VIDEO_IMX363|VIDEO_QCOM_CAMSS|QCOM_Q6V5_PAS|QCOM_Q6V5_MSS|VIDEO_QCOM_VENUS|QCOM_IPA|BT_HCIUART_QCA|PSI|IPC_NS|MEMCG|BTRFS_FS|OVERLAY_FS|NFSD|PSTORE_RAM|DRM_SIMPLEDRM|MMC_SDHCI_MSM|USB_DWC3_QCOM|WIREGUARD)=" out/.config || true
+          grep -E "^CONFIG_(CFI|SHADOW_CALL_STACK|SYSFB_SIMPLEFB|DRM_FBDEV_EMULATION|DRM_PANEL_NOKIA_PNX_HX83112|TOUCHSCREEN_HIMAX_HX83112B|BACKLIGHT_QCOM_WLED|SND_SOC_SDM660_INT|SND_SOC_TAS2557|VIDEO_IMX363|VIDEO_QCOM_CAMSS|QCOM_Q6V5_PAS|QCOM_Q6V5_MSS|VIDEO_QCOM_VENUS|QCOM_IPA|BT_HCIUART_QCA|PSI|IPC_NS|MEMCG|BTRFS_FS|OVERLAY_FS|NFSD|PSTORE_RAM|DRM_SIMPLEDRM|MMC_SDHCI_MSM|USB_DWC3_QCOM|WIREGUARD)=" out/.config || true
 
       - name: Build DTB (fast fail check)
         working-directory: linux

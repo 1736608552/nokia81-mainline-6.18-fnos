@@ -18,15 +18,18 @@
  *   - Wi-Fi (WCN3990) + Bluetooth (uart6, qcom,wcn3990-bt)
  *   - Remoteprocs & accelerators: adsp_pas, cdsp_pas, mss_pil, venus, gpu (+ zap), ipa
  *   - Internal audio: pm660l_codec + lpass_codec + sound (headphones/earpiece/mic)
+ *   - Speaker amp: ti,tas2557 (i2c7 @ 0x4c, forward-ported from 4.9 -> sound/soc/codecs/tas2557/)
  *   - Rear main camera: sony,imx363 (cci_i2c0 @ 0x1a, camss_port1, MCLK3 gpio16, rst gpio30)
  *   - Crash logs: ramoops@af800000 (2 MiB)
  *
- * Intentionally NOT enabled (verified hardware conflict or missing mainline driver in 6.18.5):
- *   - uart12 (serial@a9000): default pins gpio92/gpio96 conflict with MicroSD CD (gpio96)
+ * Intentionally NOT enabled (verified hardware conflict or closed-source userspace/TA):
+ *   - uart12 (serial@a9000): debug UART not routed to external pins on retail Nokia 8.1;
+ *                            default pins gpio92/gpio96 conflict with MicroSD CD (gpio96)
  *                            and camera_vdig_ldo2 (gpio92)
- *   - Fingerprint gf3258 (goodix,fingerprint): no mainline driver (HTTP 404), closed TEE TA
- *   - Speaker amp ti,tas2557 (i2c7 @ 0x4c): no mainline driver (sound/soc/codecs/tas2557.c 404)
- *   - Aux/front cameras s5k3l6/s5k3t1: no mainline driver (drivers/media/i2c/ 404)
+ *   - Fingerprint gf3258 (goodix,fingerprint): kernel driver is only a thin SPI/IRQ shell;
+ *                            matching/enrollment lives in closed Android HAL + TrustZone TA
+ *   - Aux/front cameras s5k3l6/s5k3t1: no mainline V4L2 driver; register sequences live in
+ *                            closed userspace libraries (com.qti.sensor.{s5k3l6,s5k3t1sp}.so)
  *
  * WARNING: For mainline Linux / fnOS experiments only. NOT compatible with Android 15 vendor HALs.
  */
@@ -630,6 +633,24 @@
 	status = "okay";
 };
 
+/* Speaker SmartAmp (TI TAS2557 @ i2c7 0x4c, forward-ported driver, PNX_TAS2557.bin) */
+&i2c7 {
+	status = "okay";
+	clock-frequency = <400000>;
+
+	tas2557: amplifier@4c {
+		compatible = "ti,tas2557";
+		reg = <0x4c>;
+		tas2557,device-model = "PNX";
+		reset-gpios = <&tlmm 50 GPIO_ACTIVE_LOW>;
+		irq-gpios = <&tlmm 49 GPIO_ACTIVE_HIGH>;
+		ti,i2s-bits = <16>;
+		ti,bypass-tmax = <0>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&tas2557_default>;
+	};
+};
+
 /* Touchscreen (Himax HX83112B @ i2c9 0x48, strictly follows himax,hx83112b.yaml) */
 &i2c9 {
 	status = "okay";
@@ -683,8 +704,9 @@
 	vdd-cdc-tx-rx-cx-supply = <&vreg_l1b_0p925>;
 	vdd-micbias-supply = <&vreg_bob>;
 
-	qcom,mbhc-vthreshold-low = <75 150 237 437 437>;
-	qcom,mbhc-vthreshold-high = <75 150 237 437 437>;
+	/* Downstream audio-alsa-evt.dtsi measured MBHC button thresholds */
+	qcom,mbhc-vthreshold-low = <100 230 380 380 380>;
+	qcom,mbhc-vthreshold-high = <100 260 510 510 510>;
 	qcom,micbias-lvl = <2500>;
 	qcom,micbias1-ext-cap;
 
@@ -910,5 +932,21 @@
 		function = "gpio";
 		drive-strength = <2>;
 		bias-disable;
+	};
+
+	tas2557_default: tas2557-default-state {
+		tas-irq-pins {
+			pins = "gpio49";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+
+		tas-reset-pins {
+			pins = "gpio50";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
 	};
 };

@@ -27,7 +27,7 @@
 | 按键 & 霍尔 | Power=`pon_pwrkey`、Vol Up=`pon_resin`、Vol Down=`pm660l_gpios 7`、Hall `ah1902`=`tlmm 124` (`SW_LID`, `vreg_l13a_1p8`) |
 | Wi-Fi & 蓝牙 | WCN3990 (`wifi` + `uart6` `qcom,wcn3990-bt`)，4 路供电与真机完全一致 |
 | 远核与硬件加速 | `adsp_pas`、`cdsp_pas`、`mss_pil`、`venus`、`gpu` (+ `a615_zap.mbn`)、`ipa`（真机固件全部齐全） |
-| 内部音频 | `qcom,sdm660-internal-sndcard` + `pm660l_codec` (`vdd-micbias = vreg_bob`) + `lpass_codec`（耳机/听筒/麦克风） |
+| 音频（内部 + 外置功放） | `qcom,sdm660-internal-sndcard` + `pm660l_codec`（实测 `mbhc` 阈值 `<100 230 380...>`、`vdd-micbias = vreg_bob`）+ `lpass_codec` + **从 `4.9` 前向移植的 `tas2557/` (`i2c7 @ 0x4c`, `PNX_TAS2557.bin`)** |
 | 后置主摄 | `sony,imx363` (`cci_i2c0 @ 0x1a`, `camss_port1`, `MCLK3 gpio16`, `rst gpio30`, `vana gpio11`, `vdig gpio25`, `vio vreg_l11a_1p8`) |
 | 崩溃日志 | `ramoops@af800000` (2 MiB, `pstore`) |
 | fnOS / Docker | `PSI`, `IPC_NS`, `MEMCG`, `CGROUPS`, `BTRFS`, `XFS`, `OVERLAY_FS`, `NFSD`, `CIFS`, `DM_CRYPT`, `MD_RAID`, `WIREGUARD`, `BPF_SYSCALL` |
@@ -35,10 +35,9 @@
 ### 确实无法在 `6.18.5` 主线启用（保留禁用及确凿证据）
 | 子系统 | 原因（已查证） |
 |---|---|
-| `uart12` (`serial@a9000`) | 默认引脚 `gpio92` / `gpio96` 与 MicroSD 卡检测 `gpio96` 及 `camera_vdig_ldo2` (`gpio92`) 物理冲突 |
-| 指纹 `gf3258` | `6.18.5` 主线无驱动（`drivers/input/misc/goodix_fp.c` HTTP 404），依赖闭源 TrustZone TA |
-| 外置功放 `ti,tas2557` | `6.18.5` 主线无驱动（`sound/soc/codecs/tas2557.c` HTTP 404），外置喇叭暂不可用 |
-| 副摄 `s5k3l6` / 前摄 `s5k3t1` | `6.18.5` 主线无驱动（`drivers/media/i2c/{s5k3l6,s5k3t1}.c` 均 HTTP 404） |
+| `uart12` (`serial@a9000`) | 调试串口，Nokia 8.1 商用机未引出针脚；默认引脚 `gpio92`/`gpio96` 与 MicroSD 卡检测 `gpio96` 及 `camera_vdig_ldo2` (`gpio92`) 物理冲突 |
+| 指纹 `gf3258` | `4.9` 源码 `gf_spi.c` 仅是 SPI/IRQ 薄壳；采集与比对锁在闭源 Android HAL + TrustZone TA 里 |
+| 副摄 `s5k3l6` / 前摄 `s5k3t1` | 主线无驱动；寄存器序列位于闭源库 `com.qti.sensor.{s5k3l6,s5k3t1sp}.so` |
 
 ## 3. 提取真机固件 & 编译步骤
 1. **提取真机固件**（无损只读，合成主线 `.mbn`）：
