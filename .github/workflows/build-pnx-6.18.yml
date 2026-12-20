@@ -1,0 +1,111 @@
+name: Build Nokia 8.1 Mainline Linux 6.18.5 (Full Bring-up)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout port repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            bc bison build-essential ccache cpio curl flex \
+            gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
+            clang lld llvm libelf-dev libncurses-dev libssl-dev \
+            lz4 python3 zstd device-tree-compiler git
+
+      - name: Clone ellyq/sdm710-mainline (Linux 6.18.5)
+        run: |
+          git clone --depth=1 -b on-stable https://github.com/ellyq/sdm710-mainline.git linux
+
+      - name: Inject Nokia 8.1 DTS, HX83112 panel driver & fnOS config fragment
+        run: |
+          cp sdm710-nokia-pnx.dts linux/arch/arm64/boot/dts/qcom/sdm710-nokia-pnx.dts
+          cp pnx-fnos.config linux/arch/arm64/configs/pnx-fnos.config
+          cp panel-nokia-pnx-hx83112.c linux/drivers/gpu/drm/panel/panel-nokia-pnx-hx83112.c
+
+          grep -q "sdm710-nokia-pnx.dtb" linux/arch/arm64/boot/dts/qcom/Makefile || \
+            echo 'dtb-$(CONFIG_ARCH_QCOM)	+= sdm710-nokia-pnx.dtb' >> linux/arch/arm64/boot/dts/qcom/Makefile
+
+          python3 - <<'PY'
+          # Register panel-nokia-pnx-hx83112 in Kconfig (idempotent)
+          kpath = "linux/drivers/gpu/drm/panel/Kconfig"
+          ktxt = open(kpath).read()
+          entry = '''config DRM_PANEL_NOKIA_PNX_HX83112
+          \ttristate "Nokia 8.1 (PNX) CTC HX83112 FHD+ DSI panel"
+          \tdepends on OF
+          \tdepends on DRM_MIPI_DSI
+          \tdepends on BACKLIGHT_CLASS_DEVICE
+          \tselect DRM_KMS_HELPER
+          \thelp
+          \t  Support for the CTC Himax HX83112 1080x2246 video-mode DSI panel
+          \t  used in the Nokia 8.1 (PNX_sprout).
+
+          '''
+          anchor = "config DRM_PANEL_HIMAX_HX83112B\n"
+          if "DRM_PANEL_NOKIA_PNX_HX83112" not in ktxt:
+              if anchor not in ktxt:
+                  raise SystemExit("Kconfig anchor not found!")
+              ktxt = ktxt.replace(anchor, entry + anchor, 1)
+              open(kpath, "w").write(ktxt)
+              print("Patched Kconfig")
+
+          # Register panel-nokia-pnx-hx83112.o in Makefile (idempotent)
+          mpath = "linux/drivers/gpu/drm/panel/Makefile"
+          mtxt = open(mpath).read()
+          mline = "obj-$(CONFIG_DRM_PANEL_NOKIA_PNX_HX83112) += panel-nokia-pnx-hx83112.o\n"
+          if "panel-nokia-pnx-hx83112.o" not in mtxt:
+              manchor = "obj-$(CONFIG_DRM_PANEL_HIMAX_HX83112B) += panel-himax-hx83112b.o\n"
+              if manchor not in mtxt:
+                  raise SystemExit("Makefile anchor not found!")
+              mtxt = mtxt.replace(manchor, manchor + mline, 1)
+              open(mpath, "w").write(mtxt)
+              print("Patched Makefile")
+          PY
+
+      - name: Configure kernel
+        working-directory: linux
+        run: |
+          make O=out ARCH=arm64 LLVM=1 defconfig sdm670.config pnx-fnos.config
+          echo "=== Verify key options ==="
+          grep -E "^CONFIG_(CFI|SHADOW_CALL_STACK|SYSFB_SIMPLEFB|DRM_FBDEV_EMULATION|DRM_PANEL_NOKIA_PNX_HX83112|TOUCHSCREEN_HIMAX_HX83112B|BACKLIGHT_QCOM_WLED|SND_SOC_SDM660_INT|VIDEO_IMX363|VIDEO_QCOM_CAMSS|QCOM_Q6V5_PAS|QCOM_Q6V5_MSS|VIDEO_QCOM_VENUS|QCOM_IPA|BT_HCIUART_QCA|PSI|IPC_NS|MEMCG|BTRFS_FS|OVERLAY_FS|NFSD|PSTORE_RAM|DRM_SIMPLEDRM|MMC_SDHCI_MSM|USB_DWC3_QCOM|WIREGUARD)=" out/.config || true
+
+      - name: Build DTB (fast fail check)
+        working-directory: linux
+        run: |
+          make -j$(nproc) O=out ARCH=arm64 LLVM=1 qcom/sdm710-nokia-pnx.dtb
+          test -s out/arch/arm64/boot/dts/qcom/sdm710-nokia-pnx.dtb
+          ls -lh out/arch/arm64/boot/dts/qcom/sdm710-nokia-pnx.dtb
+
+      - name: Build Image.gz & modules
+        working-directory: linux
+        run: |
+          make -j$(nproc) O=out ARCH=arm64 LLVM=1 Image.gz modules
+          test -s out/arch/arm64/boot/Image.gz
+          mkdir -p out/dist/modules
+          make O=out ARCH=arm64 LLVM=1 INSTALL_MOD_PATH="$PWD/out/dist/modules" modules_install
+          cat out/arch/arm64/boot/Image.gz out/arch/arm64/boot/dts/qcom/sdm710-nokia-pnx.dtb > out/dist/Image.gz-dtb
+          cp out/arch/arm64/boot/Image.gz out/dist/
+          cp out/arch/arm64/boot/dts/qcom/sdm710-nokia-pnx.dtb out/dist/
+          cp out/.config out/dist/config-6.18.5-pnx-fnos
+          tar -C out/dist/modules -czf out/dist/modules-6.18.5-pnx-fnos.tar.gz lib
+
+      - name: Upload kernel artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: nokia81-mainline-6.18.5-pnx-fnos
+          path: |
+            linux/out/dist/Image.gz-dtb
+            linux/out/dist/Image.gz
+            linux/out/dist/sdm710-nokia-pnx.dtb
+            linux/out/dist/config-6.18.5-pnx-fnos
+            linux/out/dist/modules-6.18.5-pnx-fnos.tar.gz
