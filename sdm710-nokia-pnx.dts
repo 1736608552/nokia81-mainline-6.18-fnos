@@ -53,6 +53,7 @@
 	compatible = "qcom,sdm670-mtp", "qcom,sdm670", "qcom,mtp";
 	qcom,msm-id = <360 0x0>;
 	qcom,board-id = <8 0>;
+	fih,hw-id = <1 3 3>;
 	chassis-type = "handset";
 
 	aliases {
@@ -173,14 +174,15 @@
 		};
 	};
 
-	/* Internal audio sound card (headphones/earpiece/mic; ti,tas2557 speaker amp has no mainline driver) */
+	/* Audio sound card (internal pm660l/lpass + TI TAS2557 speaker amp via TERTIARY_MI2S_RX) */
 	sound: sound {
 		compatible = "qcom,sdm660-internal-sndcard";
 		model = "Nokia 8.1";
 
 		pinctrl-names = "default";
 		pinctrl-0 = <&cdc_pdm_default>,
-			    <&cdc_dmic_default>;
+			    <&cdc_dmic_default>,
+			    <&ter_mi2s_default>;
 
 		audio-routing = "Analog PDM_RX1", "Digital PDM_RX1",
 				"Analog PDM_RX2", "Digital PDM_RX2",
@@ -244,6 +246,22 @@
 			codec {
 				sound-dai = <&pm660l_codec 1>,
 					    <&lpass_codec 1>;
+			};
+		};
+
+		tert-mi2s-rx-link {
+			link-name = "Tertiary MI2S Playback";
+
+			cpu {
+				sound-dai = <&q6afedai TERTIARY_MI2S_RX>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				sound-dai = <&tas2557 0>;
 			};
 		};
 	};
@@ -641,6 +659,7 @@
 	tas2557: amplifier@4c {
 		compatible = "ti,tas2557";
 		reg = <0x4c>;
+		#sound-dai-cells = <1>;
 		tas2557,device-model = "PNX";
 		reset-gpios = <&tlmm 50 GPIO_ACTIVE_LOW>;
 		irq-gpios = <&tlmm 49 GPIO_ACTIVE_HIGH>;
@@ -726,6 +745,13 @@
 
 &lpi_tlmm {
 	status = "okay";
+};
+
+&q6afedai {
+	dai@14 {
+		reg = <TERTIARY_MI2S_RX>;
+		qcom,sd-lines = <0>;
+	};
 };
 
 /* Rear main camera: Sony IMX363 (cci_i2c0 @ 0x1a, csiphy1 -> camss_port1, MCLK3 gpio16) */
@@ -948,5 +974,12 @@
 			drive-strength = <2>;
 			bias-disable;
 		};
+	};
+
+	ter_mi2s_default: ter-mi2s-default-state {
+		pins = "gpio75", "gpio76", "gpio77", "gpio78";
+		function = "ter_mi2s";
+		drive-strength = <8>;
+		bias-disable;
 	};
 };
