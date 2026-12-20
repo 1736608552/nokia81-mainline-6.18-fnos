@@ -401,8 +401,7 @@ static void tas2557_hw_reset(struct tas2557_priv *pTAS2557)
 	pTAS2557->mnCurrentBook = -1;
 	pTAS2557->mnCurrentPage = -1;
 	if (pTAS2557->mnErrCode)
-		dev_info(pTAS2557->dev, "before reset, ErrCode=0x%x
-", pTAS2557->mnErrCode);
+		dev_info(pTAS2557->dev, "before reset, ErrCode=0x%x\n", pTAS2557->mnErrCode);
 	pTAS2557->mnErrCode = 0;
 }
 
@@ -831,8 +830,7 @@ static int tas2557_i2c_probe(struct i2c_client *pClient)
 	if ((pTAS2557->mpIRQGPIO != NULL)) {
 		pTAS2557->mnIRQ = gpiod_to_irq(pTAS2557->mpIRQGPIO);
 		if (pTAS2557->mnIRQ < 0) {
-			dev_err(pTAS2557->dev, "gpiod_to_irq failed: %d
-", pTAS2557->mnIRQ);
+			dev_err(pTAS2557->dev, "gpiod_to_irq failed: %d\n", pTAS2557->mnIRQ);
 			nResult = pTAS2557->mnIRQ;
 			goto err;
 		}
@@ -893,8 +891,7 @@ static void tas2557_i2c_remove(struct i2c_client *pClient)
 {
 	struct tas2557_priv *pTAS2557 = i2c_get_clientdata(pClient);
 
-	dev_info(pTAS2557->dev, "%s
-", __func__);
+	dev_info(pTAS2557->dev, "%s\n", __func__);
 	hrtimer_cancel(&pTAS2557->mtimer);
 	cancel_work_sync(&pTAS2557->mtimerwork);
 	if (pTAS2557->mpIRQGPIO)
