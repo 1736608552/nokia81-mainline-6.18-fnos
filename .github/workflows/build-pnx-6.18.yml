@@ -95,6 +95,35 @@ jobs:
               cmtxt = cmtxt.replace(cm_anchor, cm_anchor + cm_line, 1)
               open(cmpath, "w").write(cmtxt)
               print("Patched codecs Makefile")
+
+          # Add TERTIARY_MI2S_RX clock handling to sdm660-internal.c for TI TAS2557 (idempotent)
+          spath = "linux/sound/soc/qcom/sdm660-internal.c"
+          stxt = open(spath).read()
+          if "TERTIARY_MI2S_RX" not in stxt:
+              repls = [
+                  (
+                      "\tuint32_t int3_mi2s_clk_count;\n};",
+                      "\tuint32_t int3_mi2s_clk_count;\n\tuint32_t ter_mi2s_clk_count;\n};",
+                  ),
+                  (
+                      "\tcase INT3_MI2S_TX:\n\t\tdata->int3_mi2s_clk_count++;\n",
+                      "\tcase TERTIARY_MI2S_RX:\n\t\tdata->ter_mi2s_clk_count++;\n\t\tif (data->ter_mi2s_clk_count == 1)\n\t\t\tsnd_soc_dai_set_sysclk(cpu,\n\t\t\t\tQ6AFE_LPASS_CLK_ID_TER_MI2S_IBIT,\n\t\t\t\tMI2S_BCLK_RATE, SNDRV_PCM_STREAM_PLAYBACK);\n\t\tsnd_soc_dai_set_fmt(cpu, SND_SOC_DAIFMT_I2S | SND_SOC_DAIFMT_CBP_CFP);\n\t\tbreak;\n\tcase INT3_MI2S_TX:\n\t\tdata->int3_mi2s_clk_count++;\n",
+                  ),
+                  (
+                      "\tcase INT3_MI2S_TX:\n\t\tdata->int3_mi2s_clk_count--;\n",
+                      "\tcase TERTIARY_MI2S_RX:\n\t\tdata->ter_mi2s_clk_count--;\n\t\tif (data->ter_mi2s_clk_count == 0)\n\t\t\tsnd_soc_dai_set_sysclk(cpu,\n\t\t\t\tQ6AFE_LPASS_CLK_ID_TER_MI2S_IBIT,\n\t\t\t\t0, SNDRV_PCM_STREAM_PLAYBACK);\n\t\tbreak;\n\tcase INT3_MI2S_TX:\n\t\tdata->int3_mi2s_clk_count--;\n",
+                  ),
+                  (
+                      "\tcase INT0_MI2S_RX:\n\tcase INT3_MI2S_TX:\n",
+                      "\tcase INT0_MI2S_RX:\n\tcase INT3_MI2S_TX:\n\tcase TERTIARY_MI2S_RX:\n",
+                  ),
+              ]
+              for old, new in repls:
+                  if old not in stxt:
+                      raise SystemExit(f"sdm660-internal.c anchor not found: {old!r}")
+                  stxt = stxt.replace(old, new, 1)
+              open(spath, "w").write(stxt)
+              print("Patched sdm660-internal.c for TERTIARY_MI2S_RX")
           PY
 
       - name: Configure kernel
@@ -102,7 +131,7 @@ jobs:
         run: |
           make O=out ARCH=arm64 LLVM=1 defconfig sdm670.config pnx-fnos.config
           echo "=== Verify key options ==="
-          grep -E "^CONFIG_(CFI|SHADOW_CALL_STACK|SYSFB_SIMPLEFB|DRM_FBDEV_EMULATION|DRM_PANEL_NOKIA_PNX_HX83112|TOUCHSCREEN_HIMAX_HX83112B|BACKLIGHT_QCOM_WLED|SND_SOC_SDM660_INT|SND_SOC_TAS2557|VIDEO_IMX363|VIDEO_QCOM_CAMSS|QCOM_Q6V5_PAS|QCOM_Q6V5_MSS|VIDEO_QCOM_VENUS|QCOM_IPA|BT_HCIUART_QCA|PSI|IPC_NS|MEMCG|BTRFS_FS|OVERLAY_FS|NFSD|PSTORE_RAM|DRM_SIMPLEDRM|MMC_SDHCI_MSM|USB_DWC3_QCOM|WIREGUARD)=" out/.config || true
+          grep -E "^CONFIG_(PINCTRL_SDM670|INTERCONNECT_QCOM_SDM670|RPMSG_QCOM_GLINK_SMEM|EFI_STUB|CFI|SHADOW_CALL_STACK|SYSFB_SIMPLEFB|DRM_FBDEV_EMULATION|FRAMEBUFFER_CONSOLE|DRM_MSM|DRM_PANEL_NOKIA_PNX_HX83112|TOUCHSCREEN_HIMAX_HX83112B|BACKLIGHT_QCOM_WLED|SND_SOC_SDM660_INT|SND_SOC_TAS2557|VIDEO_IMX363|VIDEO_QCOM_CAMSS|QCOM_Q6V5_PAS|QCOM_Q6V5_MSS|VIDEO_QCOM_VENUS|QCOM_IPA|QRTR|QRTR_SMD|QCOM_RMTFS_MEM|QCOM_TSENS|QCOM_LMH|INPUT_EVDEV|USB_XHCI_HCD|USB_STORAGE|USB_CONFIGFS_RNDIS|USB_CONFIGFS_SERIAL|BLK_DEV_SD|BT_HCIUART_QCA|PSI|IPC_NS|MEMCG|BTRFS_FS|OVERLAY_FS|NFSD|PSTORE_RAM|PSTORE_CONSOLE|DRM_SIMPLEDRM|MMC_SDHCI_MSM|USB_DWC3_QCOM|WIREGUARD)=" out/.config || true
 
       - name: Build DTB (fast fail check)
         working-directory: linux
