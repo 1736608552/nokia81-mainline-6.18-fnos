@@ -229,3 +229,132 @@ tools/pt-r34/platform-tools/              ← fastboot 34.0.5（刷大分区用�
 2. **优先检查 `/memory` vs `/memory@80000000`**：原厂 `4.9` DTB #6 是 `/memory`（大小由 ABL 写入），`R7` 是 `/memory@80000000`（`size=0`）——若 ABL 没写进 `/memory@80000000`，Linux 启动即崩溃！只需 20 秒改节点名即可验证。
 3. 云端 Run #8 将 `CONFIG_DRM=y`、`CONFIG_DRM_SIMPLEDRM=y` 内置并集成 `build_sink_dtb.py`，必要时在 `start_kernel()` 加纯色进度条定位崩溃点。
 4. 全部代码与 `AI_HANDOFF.md` 同步上传至 GitHub `1736608552/nokia81-mainline-6.18-fnos`。
+
+
+---
+
+## 九、2026-12-21 深入排查：`panic=0` 定性、极简 DTB 隔离与 Run #8（19:04–19:39）
+
+### 9.1 已全部实锤的真机证据汇总
+1. **`probe-r7-sink-mag.img` 已肉眼确认亮品红屏**：
+   - 完整 `R7` 头部 + `R7` `ramdisk` + `R7 6.18.5` `Image` + `sdm710-nokia-pnx-sink.dtb`（`/pnx-dtbo-sink/` + `/__symbols__`）+ **100% 原厂 `dtbo_b_live.img`** 全部通关 ABL，确切跳进了 `6.18.5` 的 `code0`。
+2. **真机安卓 4.9 与 `R7` DTB 逐项核对结果（`tools/audit_live_mem.py`）**：
+   - `/memory/reg`（实机 **6 GB**）：Bank 0 `0x080000000 + 0x080000000`（2048 MiB）、Bank 1 `0x100000000 + 0x0fd6c0000`（4054.8 MiB）。
+   - `reserved-memory`：全部 `no-map` 区域与实机逐字节吻合（`removed_region@85fc0000` 由 `aop-mem` + `aop-cmd-db-mem` + `smem` + `tz` 完整拼接覆盖）。
+   - `GIC-v3`（`0x17a00000`/`0x17a60000`）、`PDC`（`0x0b220000`，4.9 长度 `0x40000` vs R7 `0x30000`）、`PSCI smc`、`arm,armv8-timer`、8 核 `psci` 全部吻合。
+   - `/proc/cmdline` 实测确认：`androidboot.dtbo_idx=13`、`androidboot.dtb_idx=6`、`androidboot.hardware.revision=3.1`、`androidboot.skuid=600WW`。
+3. **本地对 `r7` 已完成的全量排除矩阵**：
+
+| 测试镜像 | 单一改动 | 现象 | 结论 |
+|---|---|---|---|
+| `fnos-mainline-6.18.5-r7-sink-fb.img` | `R7` + `/pnx-dtbo-sink/` + `panic=10` | `t=15..20s` 离 Fastboot，`t=25s` 回 Fastboot 循环；`pstore` 空 | 在 `ramoops` 注册（`~0.3s`）前复位/崩溃 |
+| `fnos-mainline-6.18.5-r7-sink-mem-fb.img` | `/memory@80000000` → `/memory` | 相同 ~20s 循环；`pstore` 空 | 排除 `/memory` 节点名问题 |
+| `fnos-mainline-6.18.5-r7-sink-6gb-fb.img` | 写入实机精确 6 GB `/memory/reg` | 相同 ~20s 循环；`pstore` 空 | 排除 RAM 大小填充问题 |
+| **`fnos-mainline-6.18.5-r7-sink-panic0.img`** | **`panic=10` → `panic=0`** | **`t=20..50s` 彻底停住不再重启（纯卡 Logo）** | **重大定性：是干净的软 `panic()`，不是看门狗/硬复位/SError！** |
+| `fnos-r7-sink-bar-minimal.img` | 顶部 `0..53px` 白条 + 关掉 61 个 `/soc@0` 外设 | 卡 Logo（白条与诺基亚白底 Logo 同色不可见） | 需高对比颜色且避开刘海区 |
+| **`fnos-r7-sink-bar-minimal-mid.img`** | **屏幕正上方 `240px` 亮绿条（`0x9c200000..0x9c300000`）+ 保留 `x0..x3` 跳 `stext` + 关 61 个外设 + `panic=10`** | **肉眼确认亮绿大横条**，`t=20..30s` 后 `t=35s` 重启；`pstore` 空 | 排除外设驱动；`stext` 确实执行了且在 `ramoops` 前 `panic()` |
+| `fnos-r7-safe-cmdline.img` | 追加 `nokaslr maxcpus=1 nr_cpus=1 arm64.nopauth arm64.nobti arm64.nompam` | 依然亮绿条后 ~20s 重启 | 排除 KASLR、SMP 多核、pauth、bti |
+
+4. **`busybox` 与 `initrd` 完整性复核**：
+   - `D:/fnos-arm/busybox`：`ELF64 little-endian aarch64 (e_machine=183)`，无 `PT_INTERP`（纯静态）。
+   - `r7-sink-fb.img` 的 `initrd`：`070701` cpio 校验通过（71 项，含 `init`、`/dev/console`、`/dev/tty0`、9 个 `.ko`）。
+5. **Run #7 `.config` 隐藏问题排查（关键发现）**：
+   - `CONFIG_DRM=m` 把 `pnx-fnos.config` 中的 `CONFIG_DRM_SIMPLEDRM=y` **静默降级成了 `=m`**！
+   - `CONFIG_ARM64_VA_BITS_52=y`（`CONFIG_PGTABLE_LEVELS=5`，SDM710 为 ARMv8.2-A，已改回 `48` 位）。
+   - 其他待观察高危项：`CONFIG_CFI=y` / `CONFIG_SHADOW_CALL_STACK=y`、`CONFIG_QCOM_TZMEM_MODE_SHMBRIDGE=y`。
+   - **编译耗时元凶**：`defconfig` 默认开启了 **107 个 `CONFIG_ARCH_*`**（含 Apple/Exynos/Mediatek/Allwinner/Broadcom/Rockchip/Renesas 等），导致全量 LLVM 编译需要 ~40 分钟；后续精简非 `ARCH_QCOM` 平台可压到 **4–6 分钟**。
+
+### 9.2 GitHub Actions Run #8（进行中）
+- **Run ID**：`50788065720`（commit `b1a7fc6`，多余的 `50787989233` 已取消）
+- **URL**：https://github.com/1736608552/nokia81-mainline-6.18-fnos/actions/runs/50788065720
+- **已验证 `Configure kernel` 输出**：`CONFIG_DRM=y`、`CONFIG_DRM_KMS_HELPER=y`、`CONFIG_DRM_CLIENT_LIB=y`、`CONFIG_DRM_SYSFB_HELPER=y`、`CONFIG_DRM_GEM_SHMEM_HELPER=y`、`CONFIG_DRM_SIMPLEDRM=y`、`CONFIG_FRAMEBUFFER_CONSOLE=y`、`CONFIG_ARM64_VA_BITS_48=y`、`CONFIG_USB_F_ACM=y`、`CONFIG_USB_CONFIGFS_ACM=y`、`CONFIG_USB_F_RNDIS=y`、`CONFIG_USB_CONFIGFS_RNDIS=y`、`CONFIG_EFI` 已关闭。
+- **内置 8 条彩色进度条（`0x9c000000`，每条高 `~53px`、间隔 `~7px`）**：
+  - 条 0 **白**：`head.S` `preserve_boot_args` 后（白底/刘海区）
+  - 条 1 **红**：`head.S` `init_kernel_el` 后
+  - 条 2 **橙**：`start_kernel()` `setup_arch()` 后
+  - 条 3 **黄**：`start_kernel()` `mm_core_init()` 后
+  - 条 4 **绿**：`start_kernel()` `init_IRQ()` 后
+  - 条 5 **青**：`start_kernel()` `time_init()` 后
+  - 条 6 **蓝**：`start_kernel()` `console_init()` 后
+  - 条 7 **品红**：`kernel_init_freeable()` `do_basic_setup()` 后（`ramoops` + `simpledrm` 均已注册）
+
+---
+
+## 十、完整刷机、测试与救砖方法（可复现操作手册）
+
+> [!CAUTION]
+> **操作前必读安全铁律（违反可能变砖）：**
+> 1. **绝对不要**运行 `bootctl set-active-boot-slot` 或 `fastboot --set-active`（熔断 ABL 会触发 `Device Error` 砖）。
+> 2. **固定停留在 `slot _b`**，不要动 `slot _a`。
+> 3. **保持 `dtbo_b` 为 100% 原厂 `dtbo_b_live.img`**（任何修改 `entry[13]` 的尝试都会被 ABL 拒收）。
+> 4. **不要**擦除 `userdata`（禁止 `-w`），不要碰 `abl` / `xbl` / `tz` / `aop` / `hyp` / `keymaster` / `persist`，不要重新上锁 BL。
+> 5. **始终用 `fastboot reboot`**（不要用 `fastboot continue`，后者在 PNX ABL 上会卡在 `Resuming boot` 并打印 `Press any key to shutdown`）。
+> 6. 查询 `fastboot getvar all` 时必须重定向到文件，禁止管道接 `Select-Object -First`（会卡死 Fastboot USB）。
+
+### 10.1 环境与备份
+- 使用 **platform-tools r34 (`34.0.5`)**（避开 `37.0.3` 的 `fetch:super` 干扰）。
+- 在 LineageOS (`adb root`) 下预先备份当前健康槽位：
+  ```sh
+  adb root
+  adb shell "dd if=/dev/block/bootdevice/by-name/boot_b of=/data/local/tmp/boot_b_live.img bs=4M"
+  adb shell "dd if=/dev/block/bootdevice/by-name/dtbo_b of=/data/local/tmp/dtbo_b_live.img bs=4M"
+  adb pull /data/local/tmp/boot_b_live.img ./backup/
+  adb pull /data/local/tmp/dtbo_b_live.img ./backup/
+  ```
+- 核对槽位：`adb shell getprop ro.boot.slot_suffix` 必须输出 `_b`。
+
+### 10.2 生成兼容原厂 `dtbo_b` 的主线启动镜像
+1. 从 GitHub Actions 下载产物 `nokia81-mainline-6.18.5-pnx-fnos.zip` 并解压得到 `Image.gz`、`sdm710-nokia-pnx.dtb`、`config-6.18.5-pnx-fnos`、`modules-6.18.5-pnx-fnos.tar.gz`。
+2. 注入 `/pnx-dtbo-sink/` 与 `/__symbols__`（让 100% 原厂 `dtbo_b` 零报错把 94 个 Android 4.9 `fragment` 导流进空节点，不碰 `/soc@0/`）：
+   ```powershell
+   # Run #7（外置 simpledrm.ko 版）
+   python tools/build_sink_dtb.py
+   # Run #8（内置 DRM_SIMPLEDRM=y + 8 条彩条版）
+   python tools/build_r8_sink_fb.py D:\fnos-arm\mainline-6.18.5-r8
+   ```
+3. 打包参数（已实机验证与 `4.9` 兼容）：
+   - `header_version = 1`、`header_size = 1648`、`page_size = 4096`
+   - `kernel_addr = 0x8000`、`ramdisk_addr = 0x4000000`、`tags_addr = 0x100`
+   - `os_version = 0x1e0001ac`、`name = ""`（**不需要 `AVBf` 尾部，也不需要补齐 64 MiB**）
+   - 推荐调试 `cmdline`：
+     - 查崩溃位置用 `panic=0`（停在现场彩条/文字）
+     - 捞 `ramoops` 日志用 `panic=10`（自动热重启，不清空 DRAM）
+     ```text
+     clk_ignore_unused arm64.nompam console=tty0 rootwait rw init=/init loglevel=8 ignore_loglevel panic=0
+     ```
+
+### 10.3 刷入 `boot_b` 并测试（只动 `boot_b`！）
+```powershell
+adb reboot bootloader
+# 确认进入 Fastboot 且在 b 槽
+fastboot devices
+fastboot getvar current-slot
+fastboot getvar battery-voltage
+
+# 只刷 boot_b（严禁刷/擦 dtbo_b！）
+fastboot flash boot_b D:\fnos-arm\fnos-mainline-6.18.5-r8-sink-fb.img
+fastboot reboot
+```
+- 启动时序：
+  - `t=0..10s`：ABL 阶段（`fastboot devices` 显示 `PNXGAM48A1106661`）
+  - `t=15s`：交接给 Linux 内核（`fastboot devices` 变空）
+  - 若 `init` 成功：屏幕输出 `[PNX-R8] NOKIA 8.1 MAINLINE LINUX 6.18.5 ALIVE!`；Windows 枚举出 `VID_1D6B&PID_0104`（RNDIS `172.16.42.1` + ACM `/dev/ttyGS0`）
+  - 若早期崩溃：看屏幕停在哪一条彩条（白/红/橙/黄/绿/青/蓝/品红）
+
+### 10.4 无损捞 `pstore` 日志 & 恢复安卓 15
+- **切忌长按「音量下 + 电源」15 秒冷重启**（会清空 DRAM `0xaf800000` 里的 `ramoops`！）。
+- 若镜像带 `panic=10`，会每 ~20–30 秒热重启回 Fastboot，趁窗口抓回来并直接刷回原厂 `boot_b_live.img`：
+  ```powershell
+  fastboot flash boot_b .\backup\boot_b_live.img
+  fastboot reboot
+  # 等进安卓后拉取崩溃日志
+  adb wait-for-device
+  adb root
+  adb shell "ls -la /sys/fs/pstore"
+  adb pull /sys/fs/pstore .\pstore_dump\
+  adb shell "dmesg | grep -iE 'pstore|ramoops|persistent_ram'"
+  ```
+- 若镜像带 `panic=0` 停在屏幕上，手动长按 **「音量下 + 电源」** 进 Fastboot 后同样执行 `fastboot flash boot_b .\backup\boot_b_live.img && fastboot reboot` 即可秒回安卓 15，数据零丢失。
+
+### 10.5 极端情况（`Device Error` 砖）救砖记录
+- 此前因误触 `bootctl set-active-boot-slot` 触发熔断 ABL `Device Error` 时，是通过 **OSTRemote 2**（`DragToFlash.cmd` + 官方底包 `PNX-430E-0-00WW-B01.mlf`）完整重刷官方固件后恢复，再刷回 LineageOS `22.2-20261219`（`slot _b`）救回来的。遵循 10.1 铁律即可完全避免再次发生。
