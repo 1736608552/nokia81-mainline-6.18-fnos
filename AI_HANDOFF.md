@@ -70,6 +70,11 @@ Every probe used an 18-instruction ARM64 stub appended to `Image` (jumped from `
 | **`probe-swap2-sink-cyn.img`** | `4.9` | `4.9` (CYAN) | **`R7` + `/pnx-dtbo-sink/` + `/__symbols__`** | **Stock** | **SOLID CYAN** | **`/pnx-dtbo-sink/` PASSES ABL WITH 100% STOCK `dtbo_b`!** |
 | **`fnos-mainline-6.18.5-r7-sink-fb.img`** | `R7` | **Real `R7 6.18.5`** | **`R7` + `/pnx-dtbo-sink/`** | **Stock** | **Boots (`fb=[] t=15..20s`), warm-reboots `t=25s`, repeats!** | **First real `6.18.5` execution loop!** (`pstore` still empty — resets before `ramoops` registers at ~0.3s!) |
 | **`probe-r7-sink-mag.img`** | `R7` | `R7 6.18.5` (MAGENTA) | **`R7` + `/pnx-dtbo-sink/`** | **Stock** | **SOLID MAGENTA (CONFIRMED!)** | **100% proof: full `R7` hdr + `R7` ramdisk + `R7 6.18.5` `Image` + `sink.dtb` + stock `dtbo_b` executes `code0`!** |
+| **`fnos-mainline-6.18.5-r7-sink-mem-fb.img`** | `R7` | Real `R7 6.18.5` | `/memory` rename | **Stock** | Same ~20s loop (`pstore` empty) | Not `/memory` node name |
+| **`fnos-mainline-6.18.5-r7-sink-6gb-fb.img`** | `R7` | Real `R7 6.18.5` | Exact live 6 GB `/memory/reg` | **Stock** | Same ~20s loop (`pstore` empty) | Not RAM bank sizing |
+| **`fnos-mainline-6.18.5-r7-sink-panic0.img`** | `R7` | Real `R7 6.18.5` | `sink.dtb`, **`panic=0`** | **Stock** | **Halts cleanly on logo (`t=20..50s fb=[]`)** | **100% proof: clean soft `panic()`, NOT watchdog/SError!** |
+| **`fnos-r7-sink-bar-minimal-mid.img`** | `R7` | `R7` + green bar (`0x9c200000..0x9c300000`) -> `stext` | 61 `/soc@0` nodes disabled | **Stock** | **Green bar confirmed**, reboots `t=35s`, `pstore` empty | Eliminates `/soc@0` peripherals; panics before `ramoops` (~0.3s) |
+| **`fnos-r7-safe-cmdline.img`** | `R7` | Same + `nokaslr maxcpus=1 nr_cpus=1 arm64.nopauth arm64.nobti arm64.nompam` | 61 `/soc@0` nodes disabled | **Stock** | Same green bar + reboot | Eliminates KASLR, SMP, pauth, bti |
 
 ### Key Lesson About `Press any key to shutdown`
 `Press any key to shutdown` is printed by **ABL itself** when `fastboot continue` fails (earlier even a `b .` infinite-loop probe printed it on `fastboot continue`). Always use **`fastboot reboot`**, never `fastboot continue`.
@@ -89,18 +94,17 @@ Result: **100% unmodified stock `dtbo_b_live.img`** applies cleanly with zero er
 
 ---
 
-## 4. Run #7 Kernel Build Status
+## 4. Kernel Build Status (Run #7 → Run #8)
 
 - **Workflow**: `.github/workflows/build-pnx-6.18.yml`
 - **Upstream baseline**: `https://github.com/ellyq/sdm710-mainline.git` (`on-stable`, Linux `6.18.5`)
-- **Latest successful run**: Run #7 (`4c0a02b`, run ID `50627096853`, artifact `nokia81-mainline-6.18.5-pnx-fnos`)
-  - `# CONFIG_EFI is not set` (`code0=0xd503201f`, `code1=0x147a603d`, `text_off=0x80000`, `img_sz=0x2570000`, `flags=0xa`, `magic=ARMd`)
-  - Built-in (`=y`): `PINCTRL_SDM670`, `INTERCONNECT_QCOM_SDM670`, `RPMSG_QCOM_GLINK_SMEM`, `PSTORE`, `PSTORE_CONSOLE`, `PSTORE_RAM`, `VT`, `VT_CONSOLE`, `DRM_FBDEV_EMULATION`, `FRAMEBUFFER_CONSOLE`, `FONT_8x8`, `FONT_8x16`, `MMC_SDHCI_MSM`, `USB_DWC3_QCOM`, `USB_DWC3_DUAL_ROLE`, `USB_GADGET`, `USB_F_ACM`, `USB_F_RNDIS`, `USB_CONFIGFS_*`, `PHY_QCOM_QUSB2`, `CONFIGFS_FS`
-  - Modules (`=m`): `DRM`, `DRM_SIMPLEDRM`, `DRM_MSM` (DPU/DSI/10nm PHY), `DRM_PANEL_NOKIA_PNX_HX83112`, `BACKLIGHT_QCOM_WLED`, `TOUCHSCREEN_HIMAX_HX83112B`, `ATH10K_SNOC`, `PHY_QCOM_QMP_USB`, `QCOM_FASTRPC`, `CHARGER_QCOM_SMB2`, `BATTERY_QCOM_FG`, `QCOM_SPMI_TEMP_ALARM`, `QCOM_SPMI_RRADC`, `USB_NET_AX88179_178A`, `USB_NET_CDCETHER`, `USB_NET_RNDIS_HOST`
-- **Important note**: `CONFIG_DRM_SIMPLEDRM=m` (not `=y`), so `tools/build_r7_fb.py` packs all 8 decompressed `.ko` dependencies + `phy-qcom-qmp-usb.ko` into `initrd` and loads them before printing to `/dev/tty0`.
-  - **Recommended next `.config` change**: Set `CONFIG_DRM=y`, `CONFIG_DRM_SIMPLEDRM=y`, `CONFIG_FB_SIMPLE=y` (or keep `DRM_SIMPLEDRM=y` + early `simpledrm` panic output) so kernel crashes paint straight to `0x9c000000` without waiting for `initrd`!
-  - Also check `CONFIG_USB_NET_RTL8152` (was absent from Run #7 grep output — may need a Kconfig dependency enabled).
-  - Also integrate `build_sink_dtb.py`'s `/pnx-dtbo-sink/` injection directly into `.github/workflows/build-pnx-6.18.yml` (or DTS + `dtc -@` flag so `__symbols__` are emitted at compile time!).
+- **Run #7** (`4c0a02b`, run ID `50627096853`): succeeded, `# CONFIG_EFI is not set`, **BUG FOUND**: `CONFIG_DRM=m` silently demoted `CONFIG_DRM_SIMPLEDRM=y` to `=m`; also had `CONFIG_ARM64_VA_BITS_52=y` (`PGTABLE_LEVELS=5`).
+- **Run #8 (IN PROGRESS)**: commit `b1a7fc6`, run ID `50788065720` (`https://github.com/1736608552/nokia81-mainline-6.18-fnos/actions/runs/50788065720`)
+  - **Verified `Configure kernel` output**: `CONFIG_DRM=y`, `CONFIG_DRM_KMS_HELPER=y`, `CONFIG_DRM_CLIENT_LIB=y`, `CONFIG_DRM_SYSFB_HELPER=y`, `CONFIG_DRM_GEM_SHMEM_HELPER=y`, `CONFIG_DRM_SIMPLEDRM=y`, `CONFIG_FRAMEBUFFER_CONSOLE=y`, `CONFIG_ARM64_VA_BITS_48=y`, `CONFIG_USB_F_ACM=y`, `CONFIG_USB_CONFIGFS_ACM=y`, `CONFIG_USB_F_RNDIS=y`, `CONFIG_USB_CONFIGFS_RNDIS=y`, `CONFIG_EFI` off.
+  - **8-bar hardware framebuffer checkpoint ladder (`0x9c000000`)**: Bar 0 WHITE (`preserve_boot_args`), Bar 1 RED (`init_kernel_el`), Bar 2 ORANGE (`setup_arch`), Bar 3 YELLOW (`mm_core_init`), Bar 4 GREEN (`init_IRQ`), Bar 5 CYAN (`time_init`), Bar 6 BLUE (`console_init`), Bar 7 MAGENTA (`do_basic_setup`).
+  - **Build-speed note**: `defconfig` currently enables **107 `CONFIG_ARCH_*`** options (Apple, Exynos, Mediatek, Rockchip, Renesas, etc.), causing ~40 min builds. Disable non-`ARCH_QCOM` platforms in Run #9+ to cut build time to ~4–6 min!
+  - **Other suspects if Run #8 stops early**: `CONFIG_CFI=y`, `CONFIG_SHADOW_CALL_STACK=y`, `CONFIG_QCOM_TZMEM_MODE_SHMBRIDGE=y`.
+  - **Note on flashing**: Full step-by-step flashing, `pstore` capture, and recovery guide lives in `docs/verification-journal.md` Section 10.
 
 ---
 
