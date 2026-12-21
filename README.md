@@ -1,8 +1,11 @@
 # Nokia 8.1 (`PNX_sprout` / SDM710) Linux 6.18.5 主线内核移植包
 
+> [!IMPORTANT]
+> **AI / 开发者接手请先读 [AI_HANDOFF.md](AI_HANDOFF.md)**（包含完整真机硬件证据、熔断 ABL 安全铁律、`/pnx-dtbo-sink/` 突破方案、Run #7 状态与下一步指令）以及 [docs/verification-journal.md](docs/verification-journal.md)。
+
 > [!CAUTION]
 > **仅用于实验性主线 Linux / fnOS 探索，不可直接刷入替代 Android 15 (LineageOS 22.2) 内核！**
-> 主线 Linux 6.18.5 不兼容 Android 15 的 vendor HAL 与闭源驱动。真机测试前请先备份原厂 `boot_a`、`boot_b`、`dtbo_a`、`dtbo_b`，并先用 `fastboot boot` 临时引导验证。
+> 主线 Linux 6.18.5 不兼容 Android 15 的 vendor HAL 与闭源驱动。真机测试前请先备份原厂 `boot_a`、`boot_b`、`dtbo_a`、`dtbo_b`；**保持 `dtbo_b` 100% 原厂不动，绝不调用 `bootctl set-active-boot-slot`，始终用 `fastboot reboot` 而非 `fastboot continue`。**
 
 ## 1. 基线与文件清单
 - **上游 6.x 基线**：`https://github.com/ellyq/sdm710-mainline.git`（`on-stable`，**Linux `6.18.5`**）
@@ -27,7 +30,7 @@
 | 按键 & 霍尔 | Power=`pon_pwrkey`、Vol Up=`pon_resin`、Vol Down=`pm660l_gpios 7`、Hall `ah1902`=`tlmm 124` (`SW_LID`, `vreg_l13a_1p8`) |
 | Wi-Fi & 蓝牙 | WCN3990 (`wifi` + `uart6` `qcom,wcn3990-bt`)，4 路供电与真机完全一致 |
 | 远核与硬件加速 | `adsp_pas`、`cdsp_pas`、`mss_pil`、`venus`、`gpu` (+ `a615_zap.mbn`)、`ipa`（真机固件全部齐全） |
-| 音频（内部 + 外置功放） | `qcom,sdm660-internal-sndcard` + `pm660l_codec`（实测 `mbhc` 阈值 `<100 230 380...>`、`vdd-micbias = vreg_bob`）+ `lpass_codec` + **从 `4.9` 前向移植的 `tas2557/` (`i2c7 @ 0x4c`, `PNX_TAS2557.bin`)** |
+| 音频（内部 + 外置功放） | `qcom,sdm660-internal-sndcard` + `pm660l_codec`（实测 `mbhc` 阈值 `<100 230 380...>`、`vdd-micbias = vreg_bob`）+ `lpass_codec` + **从 `4.9` 前向移植的 `tas2557/` (`i2c7 @ 0x4c`, `PNX_TAS2557.bin`, 已接通 `TERTIARY_MI2S_RX` `gpio75..78` 与 `sdm660-internal.c`)** |
 | 后置主摄 | `sony,imx363` (`cci_i2c0 @ 0x1a`, `camss_port1`, `MCLK3 gpio16`, `rst gpio30`, `vana gpio11`, `vdig gpio25`, `vio vreg_l11a_1p8`) |
 | 崩溃日志 | `ramoops@af800000` (2 MiB, `pstore`) |
 | fnOS / Docker | `PSI`, `IPC_NS`, `MEMCG`, `CGROUPS`, `BTRFS`, `XFS`, `OVERLAY_FS`, `NFSD`, `CIFS`, `DM_CRYPT`, `MD_RAID`, `WIREGUARD`, `BPF_SYSCALL` |
@@ -43,9 +46,9 @@
 1. **提取真机固件**（无损只读，合成主线 `.mbn`）：
    ```bash
    chmod +x extract-firmware.sh
-   ./extract-firmware.sh 192.168.1.52:40619 ./firmware
+   ./extract-firmware.sh PNXGAM48A1106661 ./firmware
    ```
-   将 `./firmware/*` 放入主线 rootfs 的 `/lib/firmware/`。*(WCN3990 Wi-Fi/BT 还需配合 `linux-firmware` 中的 `firmware-5.bin` / `crbtfw21.tlv` / `crnv21.bin`。)*
+   将 `./firmware/*` 放入主线 rootfs 的 `/lib/firmware/`。*(已包含 `*.jsn`、`qdsp6m.qdb`、全部 `bdwlan.*`、`wlan_mac.bin`、WCN3990 蓝牙 `crbtfw*.tlv` / `crnv*.bin` 与 `Himax_firmware_CTC.bin`；`ath10k` 若需 `firmware-5.bin` / `board-2.bin` 可配合 `linux-firmware`。)*
 2. **上传 GitHub Actions 编译**：
    ```text
    .github/workflows/build-pnx-6.18.yml
