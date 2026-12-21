@@ -124,6 +124,106 @@ jobs:
                   stxt = stxt.replace(old, new, 1)
               open(spath, "w").write(stxt)
               print("Patched sdm660-internal.c for TERTIARY_MI2S_RX")
+
+          # Inject 8-bar framebuffer checkpoint ladder (0x9c000000) for zero-UART early boot debugging!
+          # Bar 0 (WHITE   0xFFFFFFFF): head.S right after preserve_boot_args (MMU OFF)
+          # Bar 1 (RED     0xFFFF0000): head.S right after init_kernel_el (MMU OFF)
+          # Bar 2 (ORANGE  0xFFFF8000): start_kernel() after setup_arch()
+          # Bar 3 (YELLOW  0xFFFFFF00): start_kernel() after mm_core_init()
+          # Bar 4 (GREEN   0xFF00FF00): start_kernel() after init_IRQ()
+          # Bar 5 (CYAN    0xFF00FFFF): start_kernel() after time_init()
+          # Bar 6 (BLUE    0xFF0000FF): start_kernel() after console_init()
+          # Bar 7 (MAGENTA 0xFFFF00FF): kernel_init_freeable() after do_basic_setup() (ioremap_wc)
+          import re
+          def make_asm_bar(idx, color, label):
+              base = 0x9C000000 + idx * 0x40000
+              end = base + 0x38000
+              return (
+                  f"\n\t/* PNX early FB bar {idx} ({label}) */\n"
+                  f"\tmovz\tx9, #0x{color & 0xFFFF:04x}\n"
+                  f"\tmovk\tx9, #0x{(color >> 16) & 0xFFFF:04x}, lsl #16\n"
+                  f"\tmovz\tx10, #0x{base & 0xFFFF:04x}\n"
+                  f"\tmovk\tx10, #0x{(base >> 16) & 0xFFFF:04x}, lsl #16\n"
+                  f"\tmovz\tx11, #0x{end & 0xFFFF:04x}\n"
+                  f"\tmovk\tx11, #0x{(end >> 16) & 0xFFFF:04x}, lsl #16\n"
+                  f".Lpnx_bar_{idx}:\n"
+                  f"\tstr\tw9, [x10]\n"
+                  f"\tadd\tx10, x10, #4\n"
+                  f"\ttst\tx10, #0x3f\n"
+                  f"\tb.ne\t.Lpnx_bar_{idx}\n"
+                  f"\tsub\tx12, x10, #64\n"
+                  f"\tdc\tcvac, x12\n"
+                  f"\tcmp\tx10, x11\n"
+                  f"\tb.lo\t.Lpnx_bar_{idx}\n"
+                  f"\tdsb\tsy\n"
+              )
+
+          hpath = "linux/arch/arm64/kernel/head.S"
+          htxt = open(hpath).read()
+          if "PNX early FB bar 0" not in htxt:
+              m0 = re.search(r"^[ \t]*bl[ \t]+preserve_boot_args\b.*$", htxt, re.M)
+              if not m0:
+                  raise SystemExit("head.S anchor preserve_boot_args not found!")
+              htxt = htxt[:m0.end()] + make_asm_bar(0, 0xFFFFFFFF, "WHITE after preserve_boot_args") + htxt[m0.end():]
+              m1 = re.search(r"^[ \t]*bl[ \t]+init_kernel_el\b.*$", htxt, re.M)
+              if not m1:
+                  raise SystemExit("head.S anchor init_kernel_el not found!")
+              htxt = htxt[:m1.end()] + make_asm_bar(1, 0xFFFF0000, "RED after init_kernel_el") + htxt[m1.end():]
+              open(hpath, "w").write(htxt)
+              print("Patched head.S with bars 0 (WHITE) and 1 (RED)")
+
+          ipath = "linux/init/main.c"
+          itxt = open(ipath).read()
+          if "pnx_fb_bar(" not in itxt:
+              import textwrap
+              helper = textwrap.dedent("""
+              #include <linux/io.h>
+              extern void __iomem *early_ioremap(resource_size_t phys_addr, unsigned long size);
+              extern void early_iounmap(void __iomem *addr, unsigned long size);
+              static void pnx_fb_bar(int idx, u32 color, int use_ioremap)
+              {
+              \tphys_addr_t pa = 0x9c000000ULL + (phys_addr_t)idx * 0x40000ULL;
+              \tvoid __iomem *p;
+              \tunsigned long off;
+              \tp = use_ioremap ? ioremap_wc(pa, 0x38000UL) : early_ioremap(pa, 0x38000UL);
+              \tif (!p)
+              \t\treturn;
+              \tfor (off = 0; off < 0x38000UL; off += 4)
+              \t\twritel_relaxed(color, p + off);
+              \twmb();
+              \tif (use_ioremap)
+              \t\tiounmap(p);
+              \telse
+              \t\tearly_iounmap(p, 0x38000UL);
+              }
+              """)
+              m_sk = re.search(r"^(?:[^\n]*\n)?[^\n]*\bvoid\s+start_kernel\s*\(\s*void\s*\)", itxt, re.M)
+              if not m_sk:
+                  raise SystemExit("init/main.c start_kernel anchor not found!")
+              pos_sk = m_sk.start()
+              # Back up over any attribute line starting with `asmlinkage`
+              line_start = itxt.rfind("\n", 0, pos_sk)
+              if line_start != -1 and "asmlinkage" in itxt[m_sk.start():m_sk.end()]:
+                  pass
+              elif itxt[pos_sk:pos_sk+10] != "asmlinkage":
+                  prev_nl = itxt.rfind("\n", 0, max(0, pos_sk - 1))
+                  if prev_nl != -1 and "asmlinkage" in itxt[prev_nl:pos_sk]:
+                      pos_sk = prev_nl + 1
+              itxt = itxt[:pos_sk] + helper + "\n" + itxt[pos_sk:]
+              c_marks = [
+                  ("setup_arch(&command_line);", "\tpnx_fb_bar(2, 0xFFFF8000U, 0); /* ORANGE */\n"),
+                  ("mm_core_init();", "\tpnx_fb_bar(3, 0xFFFFFF00U, 0); /* YELLOW */\n"),
+                  ("init_IRQ();", "\tpnx_fb_bar(4, 0xFF00FF00U, 0); /* GREEN */\n"),
+                  ("time_init();", "\tpnx_fb_bar(5, 0xFF00FFFFU, 0); /* CYAN */\n"),
+                  ("console_init();", "\tpnx_fb_bar(6, 0xFF0000FFU, 0); /* BLUE */\n"),
+                  ("do_basic_setup();", "\tpnx_fb_bar(7, 0xFFFF00FFU, 1); /* MAGENTA */\n"),
+              ]
+              for anchor, call in c_marks:
+                  if anchor not in itxt:
+                      raise SystemExit(f"init/main.c anchor not found: {anchor!r}")
+                  itxt = itxt.replace(anchor, anchor + "\n" + call, 1)
+              open(ipath, "w").write(itxt)
+              print("Patched init/main.c with bars 2..7")
           PY
 
       - name: Configure kernel
@@ -131,7 +231,7 @@ jobs:
         run: |
           make O=out ARCH=arm64 LLVM=1 defconfig sdm670.config pnx-fnos.config
           echo "=== Verify key options ==="
-          grep -E "^CONFIG_(PINCTRL_SDM670|INTERCONNECT_QCOM_SDM670|RPMSG_QCOM_GLINK_SMEM|EFI|EFI_STUB|CFI|SHADOW_CALL_STACK|SYSFB_SIMPLEFB|DRM_FBDEV_EMULATION|FRAMEBUFFER_CONSOLE|DRM_MSM|DRM_PANEL_NOKIA_PNX_HX83112|TOUCHSCREEN_HIMAX_HX83112B|BACKLIGHT_QCOM_WLED|SND_SOC_SDM660_INT|SND_SOC_TAS2557|VIDEO_IMX363|VIDEO_QCOM_CAMSS|QCOM_Q6V5_PAS|QCOM_Q6V5_MSS|VIDEO_QCOM_VENUS|QCOM_IPA|QCOM_FASTRPC|CHARGER_QCOM_SMB2|BATTERY_QCOM_FG|QCOM_SPMI_TEMP_ALARM|QCOM_SPMI_RRADC|QRTR|QRTR_SMD|QCOM_RMTFS_MEM|QCOM_TSENS|QCOM_LMH|INPUT_EVDEV|USB_XHCI_HCD|USB_STORAGE|USB_CONFIGFS_RNDIS|USB_CONFIGFS_SERIAL|USB_NET_RTL8152|USB_NET_AX88179_178A|USB_NET_CDCETHER|USB_NET_RNDIS_HOST|BLK_DEV_SD|BT_HCIUART_QCA|PSI|IPC_NS|MEMCG|BTRFS_FS|OVERLAY_FS|NFSD|PSTORE_RAM|PSTORE_CONSOLE|DRM_SIMPLEDRM|MMC_SDHCI_MSM|USB_DWC3_QCOM|WIREGUARD)=" out/.config || true
+          grep -E "^CONFIG_(PINCTRL_SDM670|INTERCONNECT_QCOM_SDM670|RPMSG_QCOM_GLINK_SMEM|EFI|EFI_STUB|ARM64_VA_BITS_48|ARM64_VA_BITS_52|CFI|SHADOW_CALL_STACK|SYSFB_SIMPLEFB|DRM|DRM_KMS_HELPER|DRM_SYSFB_HELPER|DRM_GEM_SHMEM_HELPER|DRM_CLIENT_LIB|DRM_FBDEV_EMULATION|FRAMEBUFFER_CONSOLE|DRM_MSM|DRM_PANEL_NOKIA_PNX_HX83112|TOUCHSCREEN_HIMAX_HX83112B|BACKLIGHT_QCOM_WLED|SND_SOC_SDM660_INT|SND_SOC_TAS2557|VIDEO_IMX363|VIDEO_QCOM_CAMSS|QCOM_Q6V5_PAS|QCOM_Q6V5_MSS|VIDEO_QCOM_VENUS|QCOM_IPA|QCOM_FASTRPC|CHARGER_QCOM_SMB2|BATTERY_QCOM_FG|QCOM_SPMI_TEMP_ALARM|QCOM_SPMI_RRADC|QRTR|QRTR_SMD|QCOM_RMTFS_MEM|QCOM_TSENS|QCOM_LMH|INPUT_EVDEV|USB_XHCI_HCD|USB_STORAGE|USB_CONFIGFS_RNDIS|USB_CONFIGFS_SERIAL|USB_CONFIGFS_ACM|USB_F_ACM|USB_F_RNDIS|USB_NET_RTL8152|USB_NET_AX88179_178A|USB_NET_CDCETHER|USB_NET_RNDIS_HOST|BLK_DEV_SD|BT_HCIUART_QCA|PSI|IPC_NS|MEMCG|BTRFS_FS|OVERLAY_FS|NFSD|PSTORE_RAM|PSTORE_CONSOLE|DRM_SIMPLEDRM|MMC_SDHCI_MSM|USB_DWC3_QCOM|WIREGUARD)=" out/.config || true
 
       - name: Build DTB (fast fail check)
         working-directory: linux
