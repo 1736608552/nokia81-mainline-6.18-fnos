@@ -126,6 +126,7 @@ jobs:
               print("Patched sdm660-internal.c for TERTIARY_MI2S_RX")
 
           # Run #10: Add Himax 0x83112a product ID support (Nokia 8.1 PNX touch panel)
+          import re
           hxpath = "linux/drivers/input/touchscreen/himax_hx83112b.c"
           hxtxt = open(hxpath).read()
           if "0x83112a" not in hxtxt and "0x83112A" not in hxtxt:
@@ -140,14 +141,20 @@ jobs:
                   open(hxpath, "w").write(hxtxt)
                   print("Patched himax_hx83112b.c: accepted 0x83112a alongside HX83112B_ID")
               else:
-                  hxtxt = re.sub(
+                  new_hx = re.sub(
                       r"(if\s*\(\s*(\w+)\s*!=\s*0x83112[bB]\s*\))",
                       r"if (\2 != 0x83112b && \2 != 0x83112a)",
                       hxtxt,
                       count=1,
                   )
-                  open(hxpath, "w").write(hxtxt)
-                  print("Patched himax_hx83112b.c: relaxed 0x83112b check for 0x83112a")
+                  if new_hx != hxtxt:
+                      open(hxpath, "w").write(new_hx)
+                      print("Patched himax_hx83112b.c: relaxed 0x83112b check for 0x83112a")
+                  else:
+                      print("WARN: himax_hx83112b.c anchor not matched! Lines with 83112/product:")
+                      for i, ln in enumerate(hxtxt.splitlines(), 1):
+                          if "83112" in ln or "product" in ln.lower() or "Unknown" in ln:
+                              print(f"  {i}: {ln}")
 
           # Run #10: X-ray SMEM crash reason diagnostics in qcom_q6v5.c for MPSS debugging
           q5path = "linux/drivers/remoteproc/qcom_q6v5.c"
@@ -173,7 +180,10 @@ jobs:
               open(q5path, "w").write(q5txt)
               print("Patched qcom_q6v5.c with SMEM crash-reason X-ray dump")
           else:
-              print("WARN: qcom_q6v5.c fatal anchor not matched (check upstream source)")
+              print("WARN: qcom_q6v5.c fatal anchor not matched; context:")
+              for i, ln in enumerate(q5txt.splitlines(), 1):
+                  if "fatal error" in ln:
+                      print(f"  {i}: {ln}")
           PY
 
       - name: Configure kernel
