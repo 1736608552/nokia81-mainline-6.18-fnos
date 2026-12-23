@@ -125,75 +125,79 @@ jobs:
               open(spath, "w").write(stxt)
               print("Patched sdm660-internal.c for TERTIARY_MI2S_RX")
 
-          # Run #10: Add Himax 0x83112a product ID support (Nokia 8.1 PNX touch panel)
+          # Run #11: Add Himax 0x83112a product ID support (exact struct himax_chip anchor verified in Run #10!)
           import re
           hxpath = "linux/drivers/input/touchscreen/himax_hx83112b.c"
           hxtxt = open(hxpath).read()
           if "0x83112a" not in hxtxt and "0x83112A" not in hxtxt:
-              hx_pat = r"(case\s+0x83112[bB]\s*:)"
-              if re.search(hx_pat, hxtxt):
-                  hxtxt = re.sub(hx_pat, "case 0x83112a:\n\t\\1", hxtxt, count=1)
-                  open(hxpath, "w").write(hxtxt)
-                  print("Patched himax_hx83112b.c: added case 0x83112a")
-              elif "HX83112B_ID" in hxtxt:
-                  hxtxt = hxtxt.replace("case HX83112B_ID:", "case 0x83112a:\n\tcase HX83112B_ID:", 1)
-                  hxtxt = hxtxt.replace("!= HX83112B_ID", "!= HX83112B_ID && product_id != 0x83112a", 1)
-                  open(hxpath, "w").write(hxtxt)
-                  print("Patched himax_hx83112b.c: accepted 0x83112a alongside HX83112B_ID")
-              else:
+              hx_old = "if (product_id != chip->id)"
+              if "chip->id" in hxtxt:
                   new_hx = re.sub(
-                      r"(if\s*\(\s*(\w+)\s*!=\s*0x83112[bB]\s*\))",
-                      r"if (\2 != 0x83112b && \2 != 0x83112a)",
+                      r"\b(\w+)\s*!=\s*((?:\w+->)?id)\b",
+                      r"(\1 != \2 && \1 != 0x83112a)",
                       hxtxt,
                       count=1,
                   )
                   if new_hx != hxtxt:
                       open(hxpath, "w").write(new_hx)
-                      print("Patched himax_hx83112b.c: relaxed 0x83112b check for 0x83112a")
+                      print("Patched himax_hx83112b.c: accept 0x83112a in chip->id check")
                   else:
-                      print("WARN: himax_hx83112b.c anchor not matched! Lines with 83112/product:")
+                      print("WARN: himax regex did not match; lines with ->id:")
                       for i, ln in enumerate(hxtxt.splitlines(), 1):
-                          if "83112" in ln or "product" in ln.lower() or "Unknown" in ln:
+                          if "->id" in ln or "Unknown product" in ln:
                               print(f"  {i}: {ln}")
+              else:
+                  print("WARN: himax chip->id anchor not matched! Lines around id/Unknown:")
+                  for i, ln in enumerate(hxtxt.splitlines(), 1):
+                      if "->id" in ln or "product_id" in ln or "Unknown product" in ln:
+                          print(f"  {i}: {ln}")
 
-          # Run #10: X-ray SMEM crash reason diagnostics in qcom_q6v5.c for MPSS debugging
+          # Run #11: Print exact SMEM item containing MPSS crash reason (scan 1..650 safely via qcom_smem_get)
           q5path = "linux/drivers/remoteproc/qcom_q6v5.c"
           q5txt = open(q5path).read()
           old_fatal = '\telse\n\t\tdev_err(q6v5->dev, "fatal error without message\\n");'
           new_fatal = (
               '\telse {\n'
-              '\t\tchar *m1;\n'
-              '\t\tsize_t l1 = 0;\n'
-              '\t\tdev_err(q6v5->dev, "fatal error without message (item=%u msg=%p err=%ld len=%zu)\\n",\n'
-              '\t\t\tq6v5->crash_reason, msg, IS_ERR(msg) ? PTR_ERR(msg) : 0, len);\n'
-              '\t\tif (!IS_ERR(msg) && len > 0)\n'
-              '\t\t\tprint_hex_dump(KERN_ERR, "q6v5 smem_any: ", DUMP_PREFIX_OFFSET, 16, 1, msg, min_t(size_t, len, 128), true);\n'
-              '\t\tm1 = qcom_smem_get(1, q6v5->crash_reason, &l1);\n'
-              '\t\tdev_err(q6v5->dev, "q6v5 smem_modem(1) item=%u err=%ld len=%zu\\n",\n'
-              '\t\t\tq6v5->crash_reason, IS_ERR(m1) ? PTR_ERR(m1) : 0, l1);\n'
-              '\t\tif (!IS_ERR(m1) && l1 > 0)\n'
-              '\t\t\tprint_hex_dump(KERN_ERR, "q6v5 smem_m1: ", DUMP_PREFIX_OFFSET, 16, 1, m1, min_t(size_t, l1, 128), true);\n'
+              '\t\tunsigned int it;\n'
+              '\t\tint hits = 0;\n'
+              '\t\tdev_err(q6v5->dev, "fatal error without message (item=%u err=%ld len=%zu)\\n",\n'
+              '\t\t\tq6v5->crash_reason, IS_ERR(msg) ? PTR_ERR(msg) : 0, len);\n'
+              '\t\tfor (it = 1; it <= 650 && hits < 20; it++) {\n'
+              '\t\t\tunsigned int host;\n'
+              '\t\t\tstatic const unsigned int hosts[2] = { QCOM_SMEM_HOST_ANY, 1 };\n'
+              '\t\t\tfor (host = 0; host < 2 && hits < 20; host++) {\n'
+              '\t\t\t\tsize_t sl = 0;\n'
+              '\t\t\t\tchar *p = qcom_smem_get(hosts[host], it, &sl);\n'
+              '\t\t\t\tif (IS_ERR(p) || sl < 6 || sl > 8192)\n'
+              '\t\t\t\t\tcontinue;\n'
+              '\t\t\t\tif (strnstr(p, ".c", sl) || strnstr(p, "ERR", sl) ||\n'
+              '\t\t\t\t    strnstr(p, "EFS", sl) || strnstr(p, "ASSERT", sl) ||\n'
+              '\t\t\t\t    strnstr(p, "EX:", sl) || strnstr(p, "EF:", sl) ||\n'
+              '\t\t\t\t    strnstr(p, "dog", sl) || strnstr(p, "FATAL", sl)) {\n'
+              '\t\t\t\t\tdev_err(q6v5->dev, "SMEM HIT host=%u item=%u len=%zu: %.*s\\n",\n'
+              '\t\t\t\t\t\thosts[host], it, sl, (int)min_t(size_t, sl, 200), p);\n'
+              '\t\t\t\t\thits++;\n'
+              '\t\t\t\t}\n'
+              '\t\t\t}\n'
+              '\t\t}\n'
+              '\t\tif (!hits)\n'
+              '\t\t\tdev_err(q6v5->dev, "SMEM scan 1..650 found 0 crash strings\\n");\n'
               '\t}'
           )
-          if old_fatal in q5txt and "smem_any:" not in q5txt:
+          if old_fatal in q5txt and "SMEM HIT" not in q5txt:
               q5txt = q5txt.replace(old_fatal, new_fatal, 1)
               open(q5path, "w").write(q5txt)
-              print("Patched qcom_q6v5.c with SMEM crash-reason X-ray dump")
+              print("Patched qcom_q6v5.c with SMEM 1..650 crash-string scanner")
           else:
-              print("WARN: qcom_q6v5.c fatal anchor not matched; context:")
-              for i, ln in enumerate(q5txt.splitlines(), 1):
-                  if "fatal error" in ln:
-                      print(f"  {i}: {ln}")
+              print("WARN: qcom_q6v5.c fatal anchor not matched!")
           PY
 
       - name: Configure kernel
         working-directory: linux
         run: |
           make O=out ARCH=arm64 LLVM=1 defconfig sdm670.config pnx-fnos.config
-          # Speed up build: disable unneeded PCI/GPU/NIC/IR bloat (keep ARCH_QCOM, Venus, WCN3990, USB NICs, Docker/fnOS!)
-          for sym in $(grep -oE '^CONFIG_(NET_VENDOR|WLAN_VENDOR)_[A-Z0-9_]+=(y|m)' out/.config | cut -d= -f1 | grep -vE '^CONFIG_(NET_VENDOR_QUALCOMM|WLAN_VENDOR_ATH)$'); do
-            ./scripts/config --file out/.config --disable "${sym#CONFIG_}"
-          done
+          # Speed up build AND keep raw Image < 28 MiB for Nokia 8.1 ABL!
+          # CRITICAL: Do NOT let olddefconfig re-enable non-QCOM ARCH_* platforms!
           ./scripts/config --file out/.config \
             --disable RC_CORE --disable MEDIA_RC_SUPPORT \
             --disable DRM_NOUVEAU --disable DRM_AMDGPU --disable DRM_RADEON \
@@ -207,7 +211,11 @@ jobs:
             --enable POWER_RESET_QCOM_PON \
             --disable USB_ETH \
             --module VIDEO_QCOM_VENUS
-          make O=out ARCH=arm64 LLVM=1 olddefconfig
+          # Re-apply sdm670.config + pnx-fnos.config so non-QCOM ARCH_* stay strictly OFF!
+          make O=out ARCH=arm64 LLVM=1 sdm670.config pnx-fnos.config
+          echo "=== Verify ONLY ARCH_QCOM is enabled ==="
+          ! grep -E '^CONFIG_ARCH_(APPLE|EXYNOS|MEDIATEK|ROCKCHIP|MESON|HISI|MXC|ACTIONS|BCM)=' out/.config
+          echo "ARCH count (y/m): $(grep -cE '^CONFIG_ARCH_[A-Z0-9_]+=(y|m)' out/.config)"
           echo "=== Verify key options ==="
           grep -E "^CONFIG_(PINCTRL_SDM670|INTERCONNECT_QCOM_SDM670|RPMSG_QCOM_GLINK_SMEM|EFI|EFI_STUB|ARM64_VA_BITS_48|ARM64_VA_BITS_52|CFI|SHADOW_CALL_STACK|SYSFB_SIMPLEFB|DRM|DRM_KMS_HELPER|DRM_SYSFB_HELPER|DRM_GEM_SHMEM_HELPER|DRM_CLIENT_LIB|DRM_FBDEV_EMULATION|FRAMEBUFFER_CONSOLE|DRM_MSM|DRM_PANEL_NOKIA_PNX_HX83112|TOUCHSCREEN_HIMAX_HX83112B|BACKLIGHT_QCOM_WLED|SND_SOC_SDM660_INT|SND_SOC_TAS2557|VIDEO_IMX363|VIDEO_QCOM_CAMSS|QCOM_Q6V5_PAS|QCOM_Q6V5_MSS|VIDEO_QCOM_VENUS|QCOM_IPA|QCOM_FASTRPC|POWER_RESET_QCOM_PON|CHARGER_QCOM_SMB2|BATTERY_QCOM_FG|QCOM_SPMI_TEMP_ALARM|QCOM_SPMI_RRADC|QRTR|QRTR_SMD|QCOM_RMTFS_MEM|QCOM_TSENS|QCOM_LMH|INPUT_EVDEV|USB_XHCI_HCD|USB_STORAGE|USB_CONFIGFS_RNDIS|USB_CONFIGFS_SERIAL|USB_CONFIGFS_ACM|USB_F_ACM|USB_F_RNDIS|USB_ETH|USB_NET_RTL8152|USB_NET_AX88179_178A|USB_NET_CDCETHER|USB_NET_RNDIS_HOST|BLK_DEV_SD|BT_HCIUART|BT_HCIUART_SERDEV|BT_HCIUART_QCA|ATH10K_DEBUG|ATH10K_DEBUGFS|PSI|IPC_NS|MEMCG|BTRFS_FS|OVERLAY_FS|NFSD|PSTORE_RAM|PSTORE_CONSOLE|DRM_SIMPLEDRM|MMC_SDHCI_MSM|USB_DWC3_QCOM|WIREGUARD)=" out/.config || true
 
