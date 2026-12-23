@@ -48,6 +48,8 @@
 #include "pm660.dtsi"
 #include "pm660l.dtsi"
 
+/delete-node/ &rmtfs_mem;
+
 / {
 	model = "Nokia 8.1 (PNX PVT CN)";
 	compatible = "qcom,sdm670-mtp", "qcom,sdm670", "qcom,mtp";
@@ -100,8 +102,11 @@
 	 * All vendor reserved-memory regions verified from live DT:
 	 *   Inherited from sdm670.dtsi: hyp_mem, xbl_mem, aop_mem/cmd_db/smem/tz_mem
 	 *   (exact match to downstream removed_region@85fc0000 size 0x2f40000),
-	 *   rmtfs_mem, camera_mem, mpss_region, venus_mem, wlan_msa_mem, cdsp_mem,
+	 *   camera_mem, mpss_region, venus_mem, wlan_msa_mem, cdsp_mem,
 	 *   mba_region, adsp_mem, ipa_fw_mem, ipa_gsi_mem, gpu_mem, qseecom_mem.
+	 *
+	 * Move rmtfs_mem away from tz@86200000 and add 4 KiB XPU guard pages
+	 * (matching downstream qcom,guard-memory and sdm670-google-common.dtsi).
 	 *
 	 * Live RAM (6 GB): [0x80000000, 0x80000000] + [0x100000000, 0xfd6c0000].
 	 * Bootloader populates /memory dynamically.
@@ -110,6 +115,25 @@
 		#address-cells = <2>;
 		#size-cells = <2>;
 		ranges;
+
+		rmtfs_lower_guard: rmtfs-lower-guard@8a000000 {
+			reg = <0 0x8a000000 0 0x1000>;
+			no-map;
+		};
+
+		rmtfs_mem: rmtfs@8a001000 {
+			compatible = "qcom,rmtfs-mem";
+			reg = <0 0x8a001000 0 0x200000>;
+			no-map;
+
+			qcom,client-id = <1>;
+			qcom,vmid = <QCOM_SCM_VMID_MSS_MSA>;
+		};
+
+		rmtfs_upper_guard: rmtfs-upper-guard@8a201000 {
+			reg = <0 0x8a201000 0 0x1000>;
+			no-map;
+		};
 
 		cont_splash_mem: framebuffer@9c000000 {
 			reg = <0 0x9c000000 0 0x2300000>;
