@@ -125,84 +125,169 @@ jobs:
               open(spath, "w").write(stxt)
               print("Patched sdm660-internal.c for TERTIARY_MI2S_RX")
 
-          # Run #11: Add Himax 0x83112a product ID support (exact struct himax_chip anchor verified in Run #10!)
-          import re
+          # Run #12: Add Himax 0x83112a product ID support (exact line 172 verified from upstream)
           hxpath = "linux/drivers/input/touchscreen/himax_hx83112b.c"
           hxtxt = open(hxpath).read()
-          if "0x83112a" not in hxtxt and "0x83112A" not in hxtxt:
-              hx_old = "if (product_id != chip->id)"
-              if "chip->id" in hxtxt:
-                  new_hx = re.sub(
-                      r"\b(\w+)\s*!=\s*((?:\w+->)?id)\b",
-                      r"(\1 != \2 && \1 != 0x83112a)",
-                      hxtxt,
-                      count=1,
-                  )
-                  if new_hx != hxtxt:
-                      open(hxpath, "w").write(new_hx)
-                      print("Patched himax_hx83112b.c: accept 0x83112a in chip->id check")
-                  else:
-                      print("WARN: himax regex did not match; lines with ->id:")
-                      for i, ln in enumerate(hxtxt.splitlines(), 1):
-                          if "->id" in ln or "Unknown product" in ln:
-                              print(f"  {i}: {ln}")
-              else:
-                  print("WARN: himax chip->id anchor not matched! Lines around id/Unknown:")
-                  for i, ln in enumerate(hxtxt.splitlines(), 1):
-                      if "->id" in ln or "product_id" in ln or "Unknown product" in ln:
-                          print(f"  {i}: {ln}")
+          hx_old = "\tif (product_id == ts->chip->id)\n"
+          hx_new = "\tif (product_id == ts->chip->id || product_id == 0x83112a)\n"
+          if "0x83112a" not in hxtxt:
+              if hx_old not in hxtxt:
+                  raise SystemExit("himax_hx83112b.c exact anchor not found!")
+              hxtxt = hxtxt.replace(hx_old, hx_new, 1)
+              open(hxpath, "w").write(hxtxt)
+              print("Patched himax_hx83112b.c: accept 0x83112a")
 
-          # Run #11: Print exact SMEM item containing MPSS crash reason (scan 1..650 safely via qcom_smem_get)
+          # Run #12: Zero-WARN_ON, single-shot SMEM full diagnostic dump in drivers/soc/qcom/smem.c
+          smpath = "linux/drivers/soc/qcom/smem.c"
+          smtxt = open(smpath).read()
+          sm_anchor = "EXPORT_SYMBOL_GPL(qcom_smem_get);\n"
+          sm_dump = '''
+          static void smem_dump_match(const char *tag, unsigned int host, unsigned int item, const void *ptr, size_t len)
+          {
+          \tconst unsigned char *b = ptr;
+          \tchar buf[161];
+          \tsize_t i, n = len < 160 ? len : 160;
+          \tbool interesting = (item == 421 || item == 422 || item == 423 || item == 601 || item == 480);
+          \tif (!interesting && len >= 6 && len <= 16384) {
+          \t\tif (strnstr(ptr, ".c", len) || strnstr(ptr, "ERR", len) ||
+          \t\t    strnstr(ptr, "EFS", len) || strnstr(ptr, "ASSERT", len) ||
+          \t\t    strnstr(ptr, "FATAL", len) || strnstr(ptr, "EX:", len) ||
+          \t\t    strnstr(ptr, "EF:", len) || strnstr(ptr, "SFR", len) ||
+          \t\t    strnstr(ptr, "dog", len) || strnstr(ptr, "panic", len) ||
+          \t\t    strnstr(ptr, "abort", len) || strnstr(ptr, "rmts", len) ||
+          \t\t    strnstr(ptr, "wlan", len) || strnstr(ptr, "modem", len) ||
+          \t\t    strnstr(ptr, "WCN", len))
+          \t\t\tinteresting = true;
+          \t}
+          \tif (!interesting)
+          \t\treturn;
+          \tfor (i = 0; i < n; i++)
+          \t\tbuf[i] = (b[i] >= 32 && b[i] < 127) ? b[i] : '.';
+          \tbuf[n] = '\\0';
+          \tpr_err("SMEM_DIAG %s h=%u item=%u len=%zu: %s\\n", tag, host, item, len, buf);
+          }
+
+          static void smem_dump_part(const char *tag, unsigned int host, struct smem_partition *part)
+          {
+          \tstruct smem_partition_header *phdr = (struct smem_partition_header __force *)part->virt_base;
+          \tstruct smem_private_entry *e, *end;
+          \tvoid *p_end;
+          \tunsigned int cnt = 0;
+          \tif (!phdr)
+          \t\treturn;
+          \tp_end = (void *)phdr + part->size;
+          \tpr_err("SMEM_DIAG PART %s h=%u hosts=%hu:%hu size=0x%zx uncached=0x%x cached=0x%x\\n",
+          \t       tag, host, le16_to_cpu(phdr->host0), le16_to_cpu(phdr->host1),
+          \t       part->size, le32_to_cpu(phdr->offset_free_uncached),
+          \t       le32_to_cpu(phdr->offset_free_cached));
+          \te = phdr_to_first_uncached_entry(phdr);
+          \tend = phdr_to_last_uncached_entry(phdr);
+          \twhile (e < end && (void *)e < p_end && e->canary == SMEM_PRIVATE_CANARY && cnt++ < 512) {
+          \t\tu32 es = le32_to_cpu(e->size);
+          \t\tu16 pd = le16_to_cpu(e->padding_data);
+          \t\tu16 it = le16_to_cpu(e->item);
+          \t\tif (es <= part->size && pd <= es && (void *)uncached_entry_to_item(e) <= p_end) {
+          \t\t\tif (host == 1)
+          \t\t\t\tpr_err("SMEM_DIAG M_U item=%u len=%u\\n", it, es - pd);
+          \t\t\tsmem_dump_match("U", host, it, uncached_entry_to_item(e), es - pd);
+          \t\t}
+          \t\te = uncached_entry_next(e);
+          \t}
+          \te = phdr_to_first_cached_entry(phdr, part->cacheline);
+          \tend = phdr_to_last_cached_entry(phdr);
+          \tcnt = 0;
+          \twhile (e > end && (void *)e >= (void *)phdr && (void *)e < p_end && e->canary == SMEM_PRIVATE_CANARY && cnt++ < 512) {
+          \t\tu32 es = le32_to_cpu(e->size);
+          \t\tu16 pd = le16_to_cpu(e->padding_data);
+          \t\tu16 it = le16_to_cpu(e->item);
+          \t\tif (es <= part->size && pd <= es && (void *)cached_entry_to_item(e) >= (void *)phdr) {
+          \t\t\tif (host == 1)
+          \t\t\t\tpr_err("SMEM_DIAG M_C item=%u len=%u\\n", it, es - pd);
+          \t\t\tsmem_dump_match("C", host, it, cached_entry_to_item(e), es - pd);
+          \t\t}
+          \t\te = cached_entry_next(e, part->cacheline);
+          \t}
+          }
+
+          void qcom_smem_dump_crash_diag(void)
+          {
+          \tunsigned int h, it;
+          \tstruct smem_header *hdr;
+          \tif (!__smem)
+          \t\treturn;
+          \tpr_err("SMEM_DIAG item_count=%u num_regions=%u\\n", __smem->item_count, __smem->num_regions);
+          \tif (__smem->global_partition.virt_base)
+          \t\tsmem_dump_part("GLOBAL_PART", 0xffff, &__smem->global_partition);
+          \thdr = (struct smem_header __force *)__smem->regions[0].virt_base;
+          \tfor (it = 0; it < SMEM_ITEM_COUNT && it < __smem->item_count; it++) {
+          \t\tif (hdr->toc[it].allocated) {
+          \t\t\tsize_t sl = 0;
+          \t\t\tvoid *p = qcom_smem_get_global(__smem, it, &sl);
+          \t\t\tif (!IS_ERR(p))
+          \t\t\t\tsmem_dump_match("TOC", 0xfffe, it, p, sl);
+          \t\t}
+          \t}
+          \tfor (h = 0; h < SMEM_HOST_COUNT; h++) {
+          \t\tif (__smem->partitions[h].virt_base)
+          \t\t\tsmem_dump_part("PRIV", h, &__smem->partitions[h]);
+          \t}
+          }
+          EXPORT_SYMBOL_GPL(qcom_smem_dump_crash_diag);
+          '''
+          if "qcom_smem_dump_crash_diag" not in smtxt:
+              if sm_anchor not in smtxt:
+                  raise SystemExit("smem.c anchor not found!")
+              if "<linux/string.h>" not in smtxt:
+                  smtxt = smtxt.replace("#include <linux/slab.h>\n", "#include <linux/slab.h>\n#include <linux/string.h>\n", 1)
+              smtxt = smtxt.replace(sm_anchor, sm_anchor + sm_dump, 1)
+              open(smpath, "w").write(smtxt)
+              print("Patched smem.c with single-shot zero-WARN qcom_smem_dump_crash_diag()")
+
+          # Run #12: Call qcom_smem_dump_crash_diag() ONCE on first fatal error in qcom_q6v5.c
           q5path = "linux/drivers/remoteproc/qcom_q6v5.c"
           q5txt = open(q5path).read()
           old_fatal = '\telse\n\t\tdev_err(q6v5->dev, "fatal error without message\\n");'
           new_fatal = (
               '\telse {\n'
-              '\t\tunsigned int it;\n'
-              '\t\tint hits = 0;\n'
+              '\t\tstatic bool smem_dumped;\n'
               '\t\tdev_err(q6v5->dev, "fatal error without message (item=%u err=%ld len=%zu)\\n",\n'
               '\t\t\tq6v5->crash_reason, IS_ERR(msg) ? PTR_ERR(msg) : 0, len);\n'
-              '\t\tfor (it = 1; it <= 650 && hits < 20; it++) {\n'
-              '\t\t\tunsigned int host;\n'
-              '\t\t\tstatic const unsigned int hosts[2] = { QCOM_SMEM_HOST_ANY, 1 };\n'
-              '\t\t\tfor (host = 0; host < 2 && hits < 20; host++) {\n'
-              '\t\t\t\tsize_t sl = 0;\n'
-              '\t\t\t\tchar *p = qcom_smem_get(hosts[host], it, &sl);\n'
-              '\t\t\t\tif (IS_ERR(p) || sl < 6 || sl > 8192)\n'
-              '\t\t\t\t\tcontinue;\n'
-              '\t\t\t\tif (strnstr(p, ".c", sl) || strnstr(p, "ERR", sl) ||\n'
-              '\t\t\t\t    strnstr(p, "EFS", sl) || strnstr(p, "ASSERT", sl) ||\n'
-              '\t\t\t\t    strnstr(p, "EX:", sl) || strnstr(p, "EF:", sl) ||\n'
-              '\t\t\t\t    strnstr(p, "dog", sl) || strnstr(p, "FATAL", sl)) {\n'
-              '\t\t\t\t\tdev_err(q6v5->dev, "SMEM HIT host=%u item=%u len=%zu: %.*s\\n",\n'
-              '\t\t\t\t\t\thosts[host], it, sl, (int)min_t(size_t, sl, 200), p);\n'
-              '\t\t\t\t\thits++;\n'
-              '\t\t\t\t}\n'
-              '\t\t\t}\n'
+              '\t\tif (!smem_dumped) {\n'
+              '\t\t\textern void qcom_smem_dump_crash_diag(void);\n'
+              '\t\t\tsmem_dumped = true;\n'
+              '\t\t\tqcom_smem_dump_crash_diag();\n'
               '\t\t}\n'
-              '\t\tif (!hits)\n'
-              '\t\t\tdev_err(q6v5->dev, "SMEM scan 1..650 found 0 crash strings\\n");\n'
               '\t}'
           )
-          if old_fatal in q5txt and "SMEM HIT" not in q5txt:
+          if "qcom_smem_dump_crash_diag" not in q5txt:
+              if old_fatal not in q5txt:
+                  raise SystemExit("qcom_q6v5.c fatal anchor not found!")
               q5txt = q5txt.replace(old_fatal, new_fatal, 1)
               open(q5path, "w").write(q5txt)
-              print("Patched qcom_q6v5.c with SMEM 1..650 crash-string scanner")
-          else:
-              print("WARN: qcom_q6v5.c fatal anchor not matched!")
+              print("Patched qcom_q6v5.c to invoke qcom_smem_dump_crash_diag() once")
           PY
 
       - name: Configure kernel
         working-directory: linux
         run: |
           make O=out ARCH=arm64 LLVM=1 defconfig sdm670.config pnx-fnos.config
-          # Speed up build AND keep raw Image < 28 MiB for Nokia 8.1 ABL!
-          # CRITICAL: Do NOT let olddefconfig re-enable non-QCOM ARCH_* platforms!
+          # Speed up build AND keep raw Image ~27 MiB (< 31 MiB ABL limit)!
           ./scripts/config --file out/.config \
             --disable RC_CORE --disable MEDIA_RC_SUPPORT \
             --disable DRM_NOUVEAU --disable DRM_AMDGPU --disable DRM_RADEON \
             --disable DRM_ETNAVIV --disable DRM_LIMA --disable DRM_PANFROST --disable DRM_PANTHOR \
-            --disable INFINIBAND --disable SND_PCI --disable PCI_DEBUG --disable DEBUG_INFO
+            --disable INFINIBAND --disable SND_PCI --disable PCI_DEBUG \
+            --disable ARCH_ACTIONS --disable ARCH_ALPINE --disable ARCH_APPLE \
+            --disable ARCH_AXIADO --disable ARCH_BCM --disable ARCH_BERLIN \
+            --disable ARCH_CIX --disable ARCH_EXYNOS --disable ARCH_HISI \
+            --disable ARCH_INTEL_SOCFPGA --disable ARCH_K3 --disable ARCH_KEEMBAY \
+            --disable ARCH_LG1K --disable ARCH_MEDIATEK --disable ARCH_MESON \
+            --disable ARCH_MVEBU --disable ARCH_NPCM --disable ARCH_NXP \
+            --disable ARCH_RENESAS --disable ARCH_ROCKCHIP --disable ARCH_SEATTLE \
+            --disable ARCH_SOPHGO --disable ARCH_SPRD --disable ARCH_SUNXI \
+            --disable ARCH_SYNQUACER --disable ARCH_TEGRA --disable ARCH_THUNDER \
+            --disable ARCH_THUNDER2 --disable ARCH_UNIPHIER --disable ARCH_VEXPRESS \
+            --disable ARCH_VISCONTI --disable ARCH_XGENE --disable ARCH_ZYNQMP
           # Ensure BT QCA, ATH10K debug, PON built-in, no legacy USB_ETH, keep Venus!
           ./scripts/config --file out/.config \
             --enable SERIAL_DEV_BUS --enable SERIAL_DEV_CTRL_TTYPORT \
@@ -211,10 +296,9 @@ jobs:
             --enable POWER_RESET_QCOM_PON \
             --disable USB_ETH \
             --module VIDEO_QCOM_VENUS
-          # Re-apply sdm670.config + pnx-fnos.config so non-QCOM ARCH_* stay strictly OFF!
-          make O=out ARCH=arm64 LLVM=1 sdm670.config pnx-fnos.config
+          make O=out ARCH=arm64 LLVM=1 olddefconfig
           echo "=== Verify ONLY ARCH_QCOM is enabled ==="
-          ! grep -E '^CONFIG_ARCH_(APPLE|EXYNOS|MEDIATEK|ROCKCHIP|MESON|HISI|MXC|ACTIONS|BCM)=' out/.config
+          ! grep -E '^CONFIG_ARCH_(APPLE|EXYNOS|MEDIATEK|ROCKCHIP|MESON|HISI|ACTIONS|BCM|NXP|RENESAS|SUNXI|TEGRA)=' out/.config
           echo "ARCH count (y/m): $(grep -cE '^CONFIG_ARCH_[A-Z0-9_]+=(y|m)' out/.config)"
           echo "=== Verify key options ==="
           grep -E "^CONFIG_(PINCTRL_SDM670|INTERCONNECT_QCOM_SDM670|RPMSG_QCOM_GLINK_SMEM|EFI|EFI_STUB|ARM64_VA_BITS_48|ARM64_VA_BITS_52|CFI|SHADOW_CALL_STACK|SYSFB_SIMPLEFB|DRM|DRM_KMS_HELPER|DRM_SYSFB_HELPER|DRM_GEM_SHMEM_HELPER|DRM_CLIENT_LIB|DRM_FBDEV_EMULATION|FRAMEBUFFER_CONSOLE|DRM_MSM|DRM_PANEL_NOKIA_PNX_HX83112|TOUCHSCREEN_HIMAX_HX83112B|BACKLIGHT_QCOM_WLED|SND_SOC_SDM660_INT|SND_SOC_TAS2557|VIDEO_IMX363|VIDEO_QCOM_CAMSS|QCOM_Q6V5_PAS|QCOM_Q6V5_MSS|VIDEO_QCOM_VENUS|QCOM_IPA|QCOM_FASTRPC|POWER_RESET_QCOM_PON|CHARGER_QCOM_SMB2|BATTERY_QCOM_FG|QCOM_SPMI_TEMP_ALARM|QCOM_SPMI_RRADC|QRTR|QRTR_SMD|QCOM_RMTFS_MEM|QCOM_TSENS|QCOM_LMH|INPUT_EVDEV|USB_XHCI_HCD|USB_STORAGE|USB_CONFIGFS_RNDIS|USB_CONFIGFS_SERIAL|USB_CONFIGFS_ACM|USB_F_ACM|USB_F_RNDIS|USB_ETH|USB_NET_RTL8152|USB_NET_AX88179_178A|USB_NET_CDCETHER|USB_NET_RNDIS_HOST|BLK_DEV_SD|BT_HCIUART|BT_HCIUART_SERDEV|BT_HCIUART_QCA|ATH10K_DEBUG|ATH10K_DEBUGFS|PSI|IPC_NS|MEMCG|BTRFS_FS|OVERLAY_FS|NFSD|PSTORE_RAM|PSTORE_CONSOLE|DRM_SIMPLEDRM|MMC_SDHCI_MSM|USB_DWC3_QCOM|WIREGUARD)=" out/.config || true
@@ -231,6 +315,9 @@ jobs:
         run: |
           make -j$(nproc) O=out ARCH=arm64 LLVM=1 Image.gz modules
           test -s out/arch/arm64/boot/Image.gz
+          RAW_SZ=$(stat -c%s out/arch/arm64/boot/Image)
+          echo "Raw Image size: $RAW_SZ bytes ($((RAW_SZ/1048576)) MiB)"
+          test "$RAW_SZ" -lt 32505856
           mkdir -p out/dist/modules
           make O=out ARCH=arm64 LLVM=1 INSTALL_MOD_PATH="$PWD/out/dist/modules" modules_install
           cat out/arch/arm64/boot/Image.gz out/arch/arm64/boot/dts/qcom/sdm710-nokia-pnx.dtb > out/dist/Image.gz-dtb

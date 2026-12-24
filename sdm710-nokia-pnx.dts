@@ -671,7 +671,6 @@
 /* PMIC WLED backlight (downstream display.dtsi: 2 strings [00 01], 20mA) */
 &pm660l_wled {
 	label = "backlight";
-	qcom,num-strings = <2>;
 	qcom,enabled-strings = <0 1>;
 	qcom,current-limit-microamp = <20000>;
 	default-brightness = <2048>;
@@ -778,6 +777,24 @@
 	dai@14 {
 		reg = <TERTIARY_MI2S_RX>;
 		qcom,sd-lines = <0>;
+	};
+};
+
+&q6asmdai {
+	dai@0 {
+		reg = <0>;
+	};
+
+	dai@1 {
+		reg = <1>;
+	};
+
+	dai@2 {
+		reg = <2>;
+	};
+
+	dai@3 {
+		reg = <3>;
 	};
 };
 
