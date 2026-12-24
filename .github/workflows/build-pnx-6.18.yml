@@ -148,6 +148,8 @@ jobs:
           \tchar buf[161];
           \tsize_t i, n = len < 160 ? len : 160;
           \tbool interesting = (item == 421 || item == 422 || item == 423 || item == 601 || item == 480);
+          \tif (!interesting && host == 1 && len >= 4 && len <= 4096)
+          \t\tinteresting = true;
           \tif (!interesting && len >= 6 && len <= 16384) {
           \t\tif (strnstr(ptr, ".c", len) || strnstr(ptr, "ERR", len) ||
           \t\t    strnstr(ptr, "EFS", len) || strnstr(ptr, "ASSERT", len) ||
@@ -187,8 +189,6 @@ jobs:
           \t\tu16 pd = le16_to_cpu(e->padding_data);
           \t\tu16 it = le16_to_cpu(e->item);
           \t\tif (es <= part->size && pd <= es && (void *)uncached_entry_to_item(e) <= p_end) {
-          \t\t\tif (host == 1)
-          \t\t\t\tpr_err("SMEM_DIAG M_U item=%u len=%u\\n", it, es - pd);
           \t\t\tsmem_dump_match("U", host, it, uncached_entry_to_item(e), es - pd);
           \t\t}
           \t\te = uncached_entry_next(e);
@@ -201,8 +201,6 @@ jobs:
           \t\tu16 pd = le16_to_cpu(e->padding_data);
           \t\tu16 it = le16_to_cpu(e->item);
           \t\tif (es <= part->size && pd <= es && (void *)cached_entry_to_item(e) >= (void *)phdr) {
-          \t\t\tif (host == 1)
-          \t\t\t\tpr_err("SMEM_DIAG M_C item=%u len=%u\\n", it, es - pd);
           \t\t\tsmem_dump_match("C", host, it, cached_entry_to_item(e), es - pd);
           \t\t}
           \t\te = cached_entry_next(e, part->cacheline);
@@ -211,26 +209,33 @@ jobs:
 
           void qcom_smem_dump_crash_diag(void)
           {
-          \tunsigned int h, it;
-          \tstruct smem_header *hdr;
+          \tstatic struct smem_ptable *qcom_smem_get_ptable(struct qcom_smem *smem);
+          \tstruct smem_ptable *pt;
+          \tunsigned int h, i, ne;
           \tif (!__smem)
           \t\treturn;
           \tpr_err("SMEM_DIAG item_count=%u num_regions=%u\\n", __smem->item_count, __smem->num_regions);
           \tif (__smem->global_partition.virt_base)
           \t\tsmem_dump_part("GLOBAL_PART", 0xffff, &__smem->global_partition);
-          \thdr = (struct smem_header __force *)__smem->regions[0].virt_base;
-          \tfor (it = 0; it < SMEM_ITEM_COUNT && it < __smem->item_count; it++) {
-          \t\tif (hdr->toc[it].allocated) {
-          \t\t\tsize_t sl = 0;
-          \t\t\tvoid *p = qcom_smem_get_global(__smem, it, &sl);
-          \t\t\tif (!IS_ERR(p))
-          \t\t\t\tsmem_dump_match("TOC", 0xfffe, it, p, sl);
+          \tpt = qcom_smem_get_ptable(__smem);
+          \tif (!IS_ERR(pt)) {
+          \t\tne = le32_to_cpu(pt->num_entries);
+          \t\tif (ne > 32) ne = 32;
+          \t\tpr_err("SMEM_DIAG PTABLE entries=%u\\n", ne);
+          \t\tfor (i = 0; i < ne; i++) {
+          \t\t\tstruct smem_ptable_entry *pe = &pt->entry[i];
+          \t\t\tif (le32_to_cpu(pe->size))
+          \t\t\t\tpr_err("SMEM_DIAG PT[%u] off=0x%x sz=0x%x h=%hu:%hu cl=%u\\n",
+          \t\t\t\t       i, le32_to_cpu(pe->offset), le32_to_cpu(pe->size),
+          \t\t\t\t       le16_to_cpu(pe->host0), le16_to_cpu(pe->host1),
+          \t\t\t\t       le32_to_cpu(pe->cacheline));
           \t\t}
           \t}
           \tfor (h = 0; h < SMEM_HOST_COUNT; h++) {
           \t\tif (__smem->partitions[h].virt_base)
           \t\t\tsmem_dump_part("PRIV", h, &__smem->partitions[h]);
           \t}
+          \tpr_err("SMEM_DIAG DONE\\n");
           }
           EXPORT_SYMBOL_GPL(qcom_smem_dump_crash_diag);
           '''

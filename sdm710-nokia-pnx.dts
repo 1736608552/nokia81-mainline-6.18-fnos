@@ -798,6 +798,12 @@
 	};
 };
 
+&q6voicedai {
+	dai@1 {
+		reg = <VOICEMMODE1>;
+	};
+};
+
 /* Rear main camera: Sony IMX363 (cci_i2c0 @ 0x1a, csiphy1 -> camss_port1, MCLK3 gpio16) */
 &camss {
 	vdda-phy-supply = <&vreg_l1a_1p225>;
