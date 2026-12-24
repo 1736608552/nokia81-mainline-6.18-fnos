@@ -207,9 +207,10 @@ jobs:
           \t}
           }
 
+          static struct smem_ptable *qcom_smem_get_ptable(struct qcom_smem *smem);
+
           void qcom_smem_dump_crash_diag(void)
           {
-          \tstatic struct smem_ptable *qcom_smem_get_ptable(struct qcom_smem *smem);
           \tstruct smem_ptable *pt;
           \tunsigned int h, i, ne;
           \tif (!__smem)
