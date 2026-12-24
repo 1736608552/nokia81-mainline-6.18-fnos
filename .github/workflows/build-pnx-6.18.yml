@@ -271,6 +271,76 @@ jobs:
               q5txt = q5txt.replace(old_fatal, new_fatal, 1)
               open(q5path, "w").write(q5txt)
               print("Patched qcom_q6v5.c to invoke qcom_smem_dump_crash_diag() once")
+          # Run #15: dump QDSP6SS/RMB registers on first fatal + skip MBA reclaim param
+          q5txt = open(q5path).read()
+          if "q6v5_dump_hw_regs" not in q5txt:
+              q5txt = q5txt.replace(
+                  "#include <linux/soc/qcom/smem_state.h>\n",
+                  "#include <linux/soc/qcom/smem_state.h>\n#include <linux/io.h>\n#include <linux/of_address.h>\n#include <linux/ioport.h>\n",
+                  1,
+              )
+              helper = '''
+          static void q6v5_dump_hw_regs(struct device *dev)
+          {
+          \tstruct device_node *np = dev->of_node;
+          \tstruct resource res;
+          \tvoid __iomem *base;
+          \tu32 buf[0x408 / 4];
+          \tint i, ret;
+
+          \tif (!np)
+          \t\treturn;
+          \tret = of_address_to_resource(np, 0, &res);
+          \tif (!ret) {
+          \t\tbase = ioremap(res.start, 0x408);
+          \t\tif (base) {
+          \t\t\tfor (i = 0; i < 0x408 / 4; i++)
+          \t\t\t\tbuf[i] = readl(base + i * 4);
+          \t\t\tiounmap(base);
+          \t\t\tpr_err("Q6V5_DIAG QDSP6SS @%pa (0x408):\\n", &res.start);
+          \t\t\tprint_hex_dump(KERN_ERR, "Q6V5_DIAG ", DUMP_PREFIX_OFFSET, 16, 4, buf, sizeof(buf), false);
+          \t\t}
+          \t}
+          \tret = of_address_to_resource(np, 1, &res);
+          \tif (!ret) {
+          \t\tbase = ioremap(res.start, 0x48);
+          \t\tif (base) {
+          \t\t\tfor (i = 0; i < 0x48 / 4; i++)
+          \t\t\t\tbuf[i] = readl(base + i * 4);
+          \t\t\tiounmap(base);
+          \t\t\tpr_err("Q6V5_DIAG RMB @%pa (0x48):\\n", &res.start);
+          \t\t\tprint_hex_dump(KERN_ERR, "Q6V5_DIAG ", DUMP_PREFIX_OFFSET, 16, 4, buf, 0x48, false);
+          \t\t}
+          \t}
+          }
+
+          '''
+              if "static irqreturn_t q6v5_fatal_interrupt" not in q5txt:
+                  raise SystemExit("q6v5_fatal_interrupt anchor not found!")
+              q5txt = q5txt.replace("static irqreturn_t q6v5_fatal_interrupt", helper + "static irqreturn_t q6v5_fatal_interrupt", 1)
+              old_call = '\t\t\tqcom_smem_dump_crash_diag();\n\t\t}'
+              new_call = '\t\t\tqcom_smem_dump_crash_diag();\n\t\t\tq6v5_dump_hw_regs(q6v5->dev);\n\t\t}'
+              if old_call not in q5txt:
+                  raise SystemExit("fatal dump call anchor not found!")
+              q5txt = q5txt.replace(old_call, new_call, 1)
+              open(q5path, "w").write(q5txt)
+              print("Run #15: patched qcom_q6v5.c (dump QDSP6SS/RMB on first fatal)")
+
+          msspath = "linux/drivers/remoteproc/qcom_q6v5_mss.c"
+          msstxt = open(msspath).read()
+          if "skip_mba_reclaim" not in msstxt:
+              anchor = "static int q6v5_start(struct rproc *rproc)"
+              decl = "static bool skip_mba_reclaim = true;\nmodule_param(skip_mba_reclaim, bool, 0644);\nMODULE_PARM_DESC(skip_mba_reclaim, \"Skip MBA memory reclaim after MPSS ready (Run #15)\");\n\n"
+              if anchor not in msstxt:
+                  raise SystemExit("q6v5_start anchor not found!")
+              msstxt = msstxt.replace(anchor, decl + anchor, 1)
+              old_blk = '\txfermemop_ret = q6v5_xfer_mem_ownership(qproc, &qproc->mba_perm, true,\n\t\t\t\t\t\tfalse, qproc->mba_phys,\n\t\t\t\t\t\tqproc->mba_size);\n\tif (xfermemop_ret)\n\t\tdev_err(qproc->dev,\n\t\t\t"Failed to reclaim mba buffer system may become unstable\\n");'
+              new_blk = '\tif (skip_mba_reclaim) {\n\t\tdev_info(qproc->dev, "Run#15: skip MBA reclaim after MPSS ready\\n");\n\t} else {\n\t\txfermemop_ret = q6v5_xfer_mem_ownership(qproc, &qproc->mba_perm, true,\n\t\t\t\t\t\t\tfalse, qproc->mba_phys,\n\t\t\t\t\t\t\tqproc->mba_size);\n\t\tif (xfermemop_ret)\n\t\t\tdev_err(qproc->dev,\n\t\t\t\t"Failed to reclaim mba buffer system may become unstable\\n");\n\t}'
+              if old_blk not in msstxt:
+                  raise SystemExit("mba reclaim anchor not found!")
+              msstxt = msstxt.replace(old_blk, new_blk, 1)
+              open(msspath, "w").write(msstxt)
+              print("Run #15: patched qcom_q6v5_mss.c (skip_mba_reclaim default true)")
           PY
 
       - name: Configure kernel
